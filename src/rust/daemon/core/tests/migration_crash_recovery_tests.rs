@@ -278,9 +278,9 @@ async fn crash_recovery_idempotent_finalize() {
     assert!(!is_relative_path_migration_in_progress(&pool).await.unwrap());
 }
 
-/// Full migration chain from scratch reaches v37 with marker present.
+/// The full migration chain reaches the current version and preserves the v37 marker.
 #[tokio::test]
-async fn crash_recovery_migrations_from_scratch_reach_v37() {
+async fn crash_recovery_migrations_from_scratch_preserve_v37_marker() {
     let pool = create_test_pool().await;
     let manager = SchemaManager::new(pool.clone());
 
@@ -288,7 +288,6 @@ async fn crash_recovery_migrations_from_scratch_reach_v37() {
 
     let version = manager.get_current_version().await.unwrap();
     assert_eq!(version, Some(CURRENT_SCHEMA_VERSION));
-    assert_eq!(CURRENT_SCHEMA_VERSION, 37);
 
     let table_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master \

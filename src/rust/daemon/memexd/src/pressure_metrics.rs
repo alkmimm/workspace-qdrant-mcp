@@ -123,8 +123,9 @@ mod tests {
 
     /// The leak this measures: language servers fork workers the daemon never
     /// sees. A real forking child proves the walk follows the tree down, and
-    /// that a grandchild counts as `descendant`, not `child`.
-    #[cfg(unix)]
+    /// that a grandchild counts as `descendant`, not `child`. The sampler
+    /// reads Linux's `/proc/<pid>/stat` rather than a portable Unix API.
+    #[cfg(target_os = "linux")]
     #[test]
     fn process_tree_counts_children_and_grandchildren() {
         use std::io::Read;
