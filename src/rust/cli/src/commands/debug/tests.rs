@@ -396,11 +396,9 @@ mod tests {
         // Write recent entries to current file
         {
             let mut f = File::create(dir.path().join("test.jsonl")).unwrap();
-            let recent = Utc::now().to_rfc3339();
             writeln!(
                 f,
-                r#"{{"timestamp":"{}","level":"ERROR","msg":"new error"}}"#,
-                recent
+                r#"{{"timestamp":"2025-06-15T09:00:00Z","level":"ERROR","msg":"new error"}}"#
             )
             .unwrap();
         }
@@ -408,11 +406,13 @@ mod tests {
         // With --since, should read from both files
         let filter = LogFilter {
             errors_only: true,
-            since: Some(Utc::now() - Duration::days(365)),
+            since: Some("2025-06-15T07:00:00Z".parse().unwrap()),
             session: None,
         };
         let entries = read_log_files_filtered(dir.path(), "test", "test", 100, &filter);
         assert_eq!(entries.len(), 2);
+        assert!(entries[0].raw_line.contains("old error"));
+        assert!(entries[1].raw_line.contains("new error"));
     }
 
     // -- Combined filter --

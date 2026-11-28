@@ -173,23 +173,26 @@ fn test_get_database_path() {
 
     // 1. Test default path (no env override)
     std::env::remove_var("WQM_DATABASE_PATH");
-    let result = get_database_path();
-    assert!(result.is_ok());
-    let path = result.unwrap();
-    assert!(path.to_string_lossy().contains(".workspace-qdrant"));
-    assert!(path.to_string_lossy().ends_with("state.db"));
+    let default_path = get_database_path();
 
     // 2. Test environment variable override
     std::env::set_var("WQM_DATABASE_PATH", "/custom/path/state.db");
-    let result = get_database_path();
-    assert!(result.is_ok());
-    assert_eq!(result.unwrap(), PathBuf::from("/custom/path/state.db"));
+    let overridden_path = get_database_path();
 
     // Restore previous state
     match prev {
         Some(val) => std::env::set_var("WQM_DATABASE_PATH", val),
         None => std::env::remove_var("WQM_DATABASE_PATH"),
     }
+
+    assert_eq!(
+        default_path.unwrap(),
+        wqm_common::paths::get_data_dir().unwrap().join("state.db")
+    );
+    assert_eq!(
+        overridden_path.unwrap(),
+        PathBuf::from("/custom/path/state.db")
+    );
 }
 
 #[test]

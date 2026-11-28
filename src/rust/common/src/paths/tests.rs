@@ -6,6 +6,7 @@
 
 #[cfg(unix)]
 use std::ffi::OsStr;
+use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 
@@ -461,6 +462,12 @@ fn local_path_root_prefix() {
         local.as_std_path().to_str().unwrap(),
         "/container-root/etc/config"
     );
+    assert_eq!(local.to_canonical(&m).unwrap(), cp);
+
+    let root = CanonicalPath::from_user_input("/").unwrap();
+    let local_root = LocalPath::from_canonical(&root, &m).unwrap();
+    assert_eq!(local_root.as_std_path(), Path::new("/container-root"));
+    assert_eq!(local_root.to_canonical(&m).unwrap(), root);
 }
 
 // ---------------------------------------------------------------------------
