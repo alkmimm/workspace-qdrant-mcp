@@ -66,9 +66,9 @@ async fn insert_tracked_file(
 ) -> i64 {
     let row = sqlx::query(
         r"INSERT INTO tracked_files
-              (watch_folder_id, relative_path, branch,
+              (watch_folder_id, relative_path, branches,
                file_mtime, file_hash, created_at, updated_at)
-          VALUES (?1, ?2, ?3,
+          VALUES (?1, ?2, json_array(?3),
                   strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                   'deadbeef',
                   strftime('%Y-%m-%dT%H:%M:%fZ','now'),

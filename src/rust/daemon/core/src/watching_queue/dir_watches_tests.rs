@@ -1,6 +1,6 @@
 //! The watcher's directory set: what it skips, that events still arrive from
 //! what it keeps, and that it follows directories created, renamed or
-//! re-included after it started. The live tests drive a real inotify watcher
+//! re-included after it started. The live tests drive the platform's watcher
 //! over a tempdir.
 
 use std::collections::BTreeSet;
@@ -58,6 +58,17 @@ fn tree() -> tempfile::TempDir {
 
 type Events = mpsc::Receiver<notify::Result<Event>>;
 
+const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn event_root(dir: &tempfile::TempDir) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        // CATEGORY-B: FSEvents reports paths with the tempdir's symlink ancestors resolved.
+        std::fs::canonicalize(dir.path()).unwrap()
+    } else {
+        dir.path().to_path_buf()
+    }
+}
+
 fn live(root: &Path) -> (RecommendedWatcher, Events, DirWatches) {
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |res| {
@@ -69,16 +80,15 @@ fn live(root: &Path) -> (RecommendedWatcher, Events, DirWatches) {
     (watcher, rx, watches)
 }
 
-/// Every path events name within `wait`, applying the directory changes they
-/// imply the way the watcher's follower does. Returns early once `until` is seen.
+/// Apply directory changes as the follower does and collect event paths until
+/// the expected event or watch state arrives.
 fn pump(
     rx: &Events,
     watcher: &mut RecommendedWatcher,
     watches: &mut DirWatches,
-    until: Option<&Path>,
-    wait: Duration,
+    until: impl Fn(&Event, &DirWatches) -> bool,
 ) -> Vec<PathBuf> {
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + EVENT_TIMEOUT;
     let mut seen = Vec::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let Ok(result) = rx.recv_timeout(left) else {
@@ -88,7 +98,7 @@ fn pump(
         for change in dir_changes(&event) {
             watches.apply(watcher, &change).unwrap();
         }
-        let hit = until.is_some_and(|p| event.paths.iter().any(|e| e == p));
+        let hit = until(&event, watches);
         seen.extend(event.paths);
         if hit {
             break;
@@ -119,7 +129,8 @@ fn ignored_dirs_dot_git_and_linked_worktrees_are_not_watched() {
 #[test]
 fn events_arrive_from_kept_dirs_and_never_from_ignored_ones() {
     let dir = tree();
-    let r = dir.path();
+    let root = event_root(&dir);
+    let r = root.as_path();
     let (mut watcher, rx, mut watches) = live(r);
 
     write(r, "node_modules/pkg/index.js", "changed");
@@ -127,13 +138,9 @@ fn events_arrive_from_kept_dirs_and_never_from_ignored_ones() {
     let kept = r.join("src/a/lib.rs");
     write(r, "src/a/lib.rs", "changed");
 
-    let seen = pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        Some(&kept),
-        Duration::from_secs(10),
-    );
+    let seen = pump(&rx, &mut watcher, &mut watches, |event, _| {
+        event.paths.contains(&kept)
+    });
     assert!(
         seen.contains(&kept),
         "kept file never raised an event: {seen:?}"
@@ -150,72 +157,64 @@ fn events_arrive_from_kept_dirs_and_never_from_ignored_ones() {
 #[test]
 fn directories_created_or_renamed_later_are_followed() {
     let dir = tree();
-    let r = dir.path();
+    let root = event_root(&dir);
+    let r = root.as_path();
     let (mut watcher, rx, mut watches) = live(r);
 
-    std::fs::create_dir_all(r.join("src/new/deep")).unwrap();
-    pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        None,
-        Duration::from_millis(500),
+    let old_dir = r.join("src/new");
+    let deep = old_dir.join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let seen = pump(&rx, &mut watcher, &mut watches, |_, watches| {
+        watches.is_watched(&deep)
+    });
+    assert!(
+        watches.is_watched(&deep),
+        "new directory was not watched: {seen:?}"
     );
+    std::fs::create_dir_all(old_dir.join("node_modules/x")).unwrap();
+
     let created = r.join("src/new/deep/f.rs");
     write(r, "src/new/deep/f.rs", "fn f() {}");
-    let seen = pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        Some(&created),
-        Duration::from_secs(10),
-    );
+    let seen = pump(&rx, &mut watcher, &mut watches, |event, _| {
+        event.paths.contains(&created)
+    });
     assert!(seen.contains(&created), "file in a new directory: {seen:?}");
-
-    std::fs::create_dir_all(r.join("src/new/node_modules/x")).unwrap();
-    pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        None,
-        Duration::from_millis(500),
-    );
     assert!(
-        !watches.is_watched(&r.join("src/new/node_modules")),
+        !watches.is_watched(&old_dir.join("node_modules")),
         "ignored once created too"
     );
 
-    std::fs::rename(r.join("src/new"), r.join("src/renamed")).unwrap();
-    pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        None,
-        Duration::from_millis(500),
+    let new_dir = r.join("src/renamed");
+    let new_deep = new_dir.join("deep");
+    std::fs::rename(&old_dir, &new_dir).unwrap();
+    let seen = pump(&rx, &mut watcher, &mut watches, |_, watches| {
+        watches.is_watched(&new_deep) && !watches.is_watched(&old_dir)
+    });
+    assert!(
+        watches.is_watched(&new_deep),
+        "renamed directory was not watched: {seen:?}"
     );
+    assert!(
+        !watches.is_watched(&old_dir),
+        "the old name is forgotten: {seen:?}"
+    );
+
     let moved = r.join("src/renamed/deep/g.rs");
     write(r, "src/renamed/deep/g.rs", "fn g() {}");
-    let seen = pump(
-        &rx,
-        &mut watcher,
-        &mut watches,
-        Some(&moved),
-        Duration::from_secs(10),
-    );
+    let seen = pump(&rx, &mut watcher, &mut watches, |event, _| {
+        event.paths.contains(&moved)
+    });
     assert!(
         seen.contains(&moved),
         "file in a renamed directory, under its new name: {seen:?}"
-    );
-    assert!(
-        !watches.is_watched(&r.join("src/new")),
-        "the old name is forgotten"
     );
 }
 
 #[test]
 fn an_ignore_rule_change_resyncs_the_watched_set() {
     let dir = tree();
-    let r = dir.path();
+    let root = event_root(&dir);
+    let r = root.as_path();
     let (mut watcher, _rx, mut watches) = live(r);
     assert!(watches.is_watched(&r.join("src/a")));
 
@@ -242,8 +241,9 @@ fn an_ignore_rule_change_resyncs_the_watched_set() {
     );
 }
 
-/// The resync walk reads every ignore file and inotify reports each read. A read
-/// must not count as a rule change, or every resync triggers the next one.
+/// Exercise the inotify feedback loop with a live read notification. The
+/// classification test below also covers access events on every platform.
+#[cfg(target_os = "linux")]
 #[test]
 fn reading_the_ignore_files_does_not_trigger_another_resync() {
     let dir = tree();
@@ -303,6 +303,16 @@ fn dir_changes_reads_directory_and_ignore_file_events() {
         vec![
             DirChange::Removed(a.into()),
             DirChange::Added(existing.clone())
+        ]
+    );
+    assert_eq!(
+        dir_changes(&ev(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+            &[&dir.path().join("from"), &existing]
+        )),
+        vec![
+            DirChange::Removed(dir.path().join("from")),
+            DirChange::Added(existing)
         ]
     );
     assert_eq!(
