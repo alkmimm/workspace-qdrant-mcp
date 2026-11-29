@@ -21,6 +21,11 @@ on:
       - 'assets/**'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run only the Rust Linux check
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,6 +39,7 @@ jobs:
   # Rust formatting check (fast, runs once)
   fmt:
     name: Rust formatting
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +56,7 @@ jobs:
   # so CLAUDE_CONFIG_DIR (Claude Code Enterprise / custom installs) is honored.
   hooks-claude-path-audit:
     name: Hooks — no hardcoded .claude paths
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,6 +100,7 @@ jobs:
   # src/rust/Cargo.lock (build.rs reads it). See scripts/check-version-consistency.sh.
   version-consistency:
     name: Version consistency (ORT + tree-sitter)
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +113,7 @@ jobs:
   # side still compiles and only fails at runtime with "Unknown method".
   proto-consistency:
     name: Proto consistency (TS calls vs Rust proto)
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,11 +125,12 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     needs: fmt
+    if: ${{ !cancelled() && (needs.fmt.result == 'success' || (inputs.linux_only && needs.fmt.result == 'skipped')) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.linux_only && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -172,6 +182,7 @@ jobs:
   # which needs the Rust toolchain. Tests run in the release workflow instead.
   typescript:
     name: TypeScript MCP server
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
