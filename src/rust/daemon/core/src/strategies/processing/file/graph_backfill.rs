@@ -11,7 +11,8 @@
 //! git instead — the tip of a live branch that holds it (see
 //! `stage_from_git`); one no live tip holds either (a branch that moved on,
 //! or only deleted branches) waits, and its graph is built by the dedup heal or
-//! by this pass on a later refresh.
+//! by this pass on a later refresh. Between full audits the refresh visits only
+//! new tracked rows and the rows that still need a retry.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -40,6 +41,7 @@ pub(crate) const STEP_BUDGET: Duration = Duration::from_millis(1500);
 /// One generation to rebuild.
 #[derive(Debug, Clone)]
 struct Pending {
+    file_id: i64,
     tenant_id: String,
     collection: String,
     watch_root: PathBuf,
@@ -59,6 +61,9 @@ pub(crate) struct GraphBackfill {
     max_noop_refresh_interval: Duration,
     consecutive_noop_sweeps: u32,
     retry_incomplete_sweep: bool,
+    last_full_audit: Option<Instant>,
+    checked_through: i64,
+    retry_ids: Vec<i64>,
     scanned: u64,
     rebuilt: u64,
     failed: u64,
@@ -97,6 +102,9 @@ impl GraphBackfill {
             max_noop_refresh_interval: max.max(base),
             consecutive_noop_sweeps: 0,
             retry_incomplete_sweep: false,
+            last_full_audit: None,
+            checked_through: 0,
+            retry_ids: Vec::new(),
             scanned: 0,
             rebuilt: 0,
             failed: 0,
@@ -119,7 +127,12 @@ impl GraphBackfill {
 
     fn refresh_due(&self, now: Instant, repair_requested: bool) -> bool {
         self.finished_at.is_none_or(|at| {
-            now.saturating_duration_since(at) >= self.refresh_interval(repair_requested)
+            let elapsed = now.saturating_duration_since(at);
+            elapsed >= self.refresh_interval(repair_requested)
+                || (elapsed >= self.base_refresh_interval
+                    && self.last_full_audit.is_some_and(|audit| {
+                        now.saturating_duration_since(audit) >= self.max_noop_refresh_interval
+                    }))
         })
     }
 }
@@ -141,27 +154,53 @@ fn no_op_backoff(base: Duration, max: Duration, streak: u32) -> Duration {
 #[derive(Debug)]
 struct Sweep {
     folders: VecDeque<String>,
+    lower_id: i64,
     last_id: i64,
     upper_id: i64,
+    full_audit: bool,
+    retries: VecDeque<i64>,
+    unresolved: Vec<i64>,
     queued: HashSet<(String, String)>,
 }
 
 impl Sweep {
-    async fn start(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
+    async fn start(
+        pool: &SqlitePool,
+        checked_through: Option<i64>,
+        retry_ids: &[i64],
+    ) -> Result<Self, sqlx::Error> {
         let upper_id = sqlx::query_scalar("SELECT COALESCE(MAX(file_id), 0) FROM tracked_files")
             .fetch_one(pool)
             .await?;
-        let folders = sqlx::query_scalar(
-            "SELECT watch_id FROM watch_folders WHERE enabled = 1
-             ORDER BY is_active DESC, tenant_id, watch_id",
-        )
-        .fetch_all(pool)
-        .await?
-        .into();
+        let full_audit = checked_through.is_none_or(|id| id > upper_id);
+        let lower_id = if full_audit {
+            0
+        } else {
+            checked_through.unwrap_or(0)
+        };
+        let folders = if lower_id < upper_id {
+            sqlx::query_scalar(
+                "SELECT watch_id FROM watch_folders WHERE enabled = 1
+                 ORDER BY is_active DESC, tenant_id, watch_id",
+            )
+            .fetch_all(pool)
+            .await?
+            .into()
+        } else {
+            VecDeque::new()
+        };
         Ok(Self {
             folders,
-            last_id: 0,
+            lower_id,
+            last_id: lower_id,
             upper_id,
+            full_audit,
+            retries: if full_audit {
+                VecDeque::new()
+            } else {
+                retry_ids.iter().copied().collect()
+            },
+            unresolved: Vec::new(),
             queued: HashSet::new(),
         })
     }
@@ -193,10 +232,32 @@ impl Sweep {
     fn advance(&mut self, rows: &[sqlx::sqlite::SqliteRow]) {
         if rows.len() < PAGE_SIZE as usize {
             self.folders.pop_front();
-            self.last_id = 0;
+            self.last_id = self.lower_id;
         } else if let Some(last) = rows.last() {
             self.last_id = last.get("file_id");
         }
+    }
+
+    async fn retry_page(
+        &mut self,
+        pool: &SqlitePool,
+    ) -> Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error> {
+        let ids: Vec<_> = self
+            .retries
+            .drain(..self.retries.len().min(PAGE_SIZE as usize))
+            .collect();
+        // Re-read the metadata. A branch, watch path or generation may have
+        // changed since this row was queued for retry.
+        sqlx::query(
+            "SELECT tf.file_id, w.tenant_id, w.path, tf.relative_path, tf.base_point,
+                    tf.file_hash, tf.branches, COALESCE(tf.collection, w.collection) AS collection
+             FROM tracked_files tf JOIN watch_folders w ON w.watch_id = tf.watch_folder_id
+             WHERE w.enabled = 1 AND tf.file_id IN (SELECT value FROM json_each(?1))
+             ORDER BY w.tenant_id, w.is_active DESC, w.watch_id, tf.file_id",
+        )
+        .bind(sqlx::types::Json(ids))
+        .fetch_all(pool)
+        .await
     }
 }
 
@@ -213,12 +274,19 @@ impl GraphBackfill {
                 if !self.refresh_due(started, graph.backfill_requested()) {
                     return false;
                 }
-                if graph.take_backfill_request() {
+                let repair_requested = graph.take_backfill_request();
+                if repair_requested {
                     // Retry a newly discovered gap on its own backoff, starting
                     // with the base interval even after a long idle streak.
                     self.consecutive_noop_sweeps = 0;
                 }
-                match Sweep::start(&ctx.pool).await {
+                let full_audit = repair_requested
+                    || self.retry_incomplete_sweep
+                    || self.last_full_audit.is_none_or(|audit| {
+                        started.saturating_duration_since(audit) >= self.max_noop_refresh_interval
+                    });
+                let checked_through = (!full_audit).then_some(self.checked_through);
+                match Sweep::start(&ctx.pool, checked_through, &self.retry_ids).await {
                     Ok(sweep) => self.sweep = Some(sweep),
                     Err(e) => {
                         warn!(error = %e, "graph backfill: could not start sweep");
@@ -272,6 +340,7 @@ impl GraphBackfill {
                     Some(staged) => (staged.path.clone(), Some(staged)),
                     None => {
                         self.unreachable += 1;
+                        self.remember_retry(p.file_id);
                         continue;
                     }
                 },
@@ -297,9 +366,16 @@ impl GraphBackfill {
                 self.from_git += u64::from(staged.is_some());
             } else {
                 self.failed += 1;
+                self.remember_retry(p.file_id);
             }
         }
         false
+    }
+
+    fn remember_retry(&mut self, file_id: i64) {
+        if let Some(sweep) = self.sweep.as_mut() {
+            sweep.unresolved.push(file_id);
+        }
     }
 
     /// Discover missing generations only for the page's watch folder.
@@ -307,13 +383,20 @@ impl GraphBackfill {
         let (Some(sweep), Some(graph)) = (self.sweep.as_mut(), ctx.graph_store.as_ref()) else {
             return Ok(false);
         };
-        let Some(watch_id) = sweep.folders.front() else {
+        let rows = if let Some(watch_id) = sweep.folders.front() {
+            let rows = sweep.page(&ctx.pool, watch_id).await?;
+            sweep.advance(&rows);
+            rows
+        } else if !sweep.retries.is_empty() {
+            sweep.retry_page(&ctx.pool).await?
+        } else {
             return Ok(false);
         };
-        let rows = sweep.page(&ctx.pool, watch_id).await?;
-        if let Some(first) = rows.first() {
-            let tenant_id: &str = first.get("tenant_id");
-            let generations: Vec<&str> = rows
+        for tenant_rows in
+            rows.chunk_by(|a, b| a.get::<&str, _>("tenant_id") == b.get::<&str, _>("tenant_id"))
+        {
+            let tenant_id: &str = tenant_rows[0].get("tenant_id");
+            let generations: Vec<&str> = tenant_rows
                 .iter()
                 .filter_map(|row| row.get::<Option<&str>, _>("base_point"))
                 .collect();
@@ -321,7 +404,7 @@ impl GraphBackfill {
                 let store = graph.read().await;
                 current_generations(store.pool(), tenant_id, &generations).await?
             };
-            for row in &rows {
+            for row in tenant_rows {
                 let (Some(generation), Some(relative_path)) = (
                     row.get::<Option<&str>, _>("base_point"),
                     row.get::<Option<&str>, _>("relative_path"),
@@ -337,6 +420,7 @@ impl GraphBackfill {
                 }
                 let raw: Option<&str> = row.get("branches");
                 self.pending.push_back(Pending {
+                    file_id: row.get("file_id"),
                     tenant_id: tenant_id.to_owned(),
                     collection: row.get("collection"),
                     watch_root: PathBuf::from(row.get::<&str, _>("path")),
@@ -350,7 +434,6 @@ impl GraphBackfill {
             }
         }
         self.scanned += rows.len() as u64;
-        sweep.advance(&rows);
         Ok(true)
     }
 
@@ -366,9 +449,19 @@ impl GraphBackfill {
         let mut reset =
             Self::with_intervals(self.base_refresh_interval, self.max_noop_refresh_interval);
         reset.finished_at = Some(Instant::now());
+        reset.last_full_audit = self.last_full_audit;
+        reset.checked_through = self.checked_through;
+        reset.retry_ids = std::mem::take(&mut self.retry_ids);
         reset.consecutive_noop_sweeps = next_noop_streak;
         reset.retry_incomplete_sweep = !completed;
-        if self.sweep.is_some() {
+        if let Some(sweep) = self.sweep.take() {
+            if completed {
+                reset.checked_through = sweep.upper_id;
+                reset.retry_ids = sweep.unresolved;
+                if sweep.full_audit {
+                    reset.last_full_audit = reset.finished_at;
+                }
+            }
             info!(
                 scanned = self.scanned,
                 page_size = PAGE_SIZE,
@@ -377,6 +470,7 @@ impl GraphBackfill {
                 from_git = self.from_git,
                 unreachable = self.unreachable,
                 completed,
+                full_audit = sweep.full_audit,
                 no_op_streak = next_noop_streak,
                 next_refresh_secs = reset.refresh_interval(false).as_secs(),
                 "Graph backfill sweep ended"
@@ -493,6 +587,94 @@ mod backoff_tests {
     }
 
     #[tokio::test]
+    async fn idle_delta_retries_seven_versions_without_rescanning_the_index() {
+        let (ctx, graph_pool, dir) = repair_fixture().await;
+        sqlx::query("DROP TRIGGER fail_graph_write")
+            .execute(&graph_pool)
+            .await
+            .unwrap();
+        std::fs::remove_file(dir.path().join("empty.rs")).unwrap();
+        let empty_hash = wqm_common::hashing::compute_content_hash("");
+        sqlx::query(
+            "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 530)
+             INSERT INTO tracked_files
+                  (watch_folder_id, relative_path, file_hash, base_point, file_mtime, created_at, updated_at)
+             SELECT 'watch', 'file-' || n || '.rs', ?1,
+                    CASE WHEN n <= 6 THEN 'missing-' || n END, '', '', '' FROM rows",
+        )
+        .bind(&empty_hash)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+
+        let base = Duration::from_secs(5);
+        let cap = Duration::from_secs(60);
+        let mut backfill = GraphBackfill::with_intervals(base, cap);
+        // Two pages finish the watch folder, then the next step finishes the sweep.
+        backfill.step(&ctx, Duration::MAX).await;
+        backfill.step(&ctx, Duration::MAX).await;
+        assert_eq!(backfill.scanned, 531);
+        assert_eq!(backfill.unreachable, 7);
+        backfill.step(&ctx, Duration::MAX).await;
+        let original_retries = backfill.retry_ids.clone();
+        assert_eq!(original_retries.len(), 7);
+
+        backfill.finished_at = Some(Instant::now() - base * 2);
+        backfill.step(&ctx, Duration::MAX).await;
+        assert_eq!(backfill.scanned, 7);
+        assert_eq!(backfill.unreachable, 7);
+        backfill.step(&ctx, Duration::MAX).await;
+        assert_eq!(backfill.retry_ids, original_retries);
+
+        // The existing version becomes reachable and an added row is picked up
+        // by the watermark. The six other versions are still retained.
+        std::fs::write(dir.path().join("empty.rs"), "").unwrap();
+        std::fs::write(dir.path().join("new.rs"), "").unwrap();
+        sqlx::query(
+            "INSERT INTO tracked_files
+             (watch_folder_id, relative_path, file_hash, base_point, file_mtime, created_at, updated_at)
+             VALUES ('watch', 'new.rs', ?1, 'new-generation', '', '', '')",
+        )
+        .bind(&empty_hash)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+        backfill.finished_at = Some(Instant::now() - base * 4);
+        backfill.step(&ctx, Duration::MAX).await;
+        backfill.step(&ctx, Duration::MAX).await;
+        assert_eq!(backfill.scanned, 8);
+        assert_eq!(backfill.rebuilt, 2);
+        backfill.step(&ctx, Duration::MAX).await;
+        assert_eq!(backfill.retry_ids.len(), 6);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tracked_files")
+                .fetch_one(&ctx.pool)
+                .await
+                .unwrap(),
+            532
+        );
+
+        // A pre-watermark row can acquire a generation in place. The periodic
+        // audit finds it without a file_id change or a repair notification.
+        std::fs::write(dir.path().join("file-7.rs"), "").unwrap();
+        sqlx::query(
+            "UPDATE tracked_files SET base_point = 'in-place' WHERE relative_path = 'file-7.rs'",
+        )
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+        backfill.last_full_audit = Some(Instant::now() - cap);
+        backfill.finished_at = Some(Instant::now() - base);
+        backfill.step(&ctx, Duration::MAX).await;
+        assert!(backfill.sweep.as_ref().unwrap().full_audit);
+        let graph = ctx.graph_store.as_ref().unwrap();
+        assert!(graph
+            .generation_extracted("tenant", "in-place")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
     async fn new_ingest_failure_wakes_backfill_before_idle_cap() {
         let (ctx, graph_pool, dir) = repair_fixture().await;
         let base = Duration::from_secs(1);
@@ -578,6 +760,9 @@ async fn current_generations(
     tenant_id: &str,
     generations: &[&str],
 ) -> Result<HashSet<String>, sqlx::Error> {
+    if generations.is_empty() {
+        return Ok(HashSet::new());
+    }
     let current = sqlx::query_scalar(
         "SELECT generation FROM graph_generations
          WHERE tenant_id = ?1 AND extractor_version >= ?2
@@ -642,6 +827,9 @@ fn stage_from_git(p: &Pending) -> Option<StagedVersion> {
     }
     p.branches.iter().find_map(|branch| {
         let bytes = crate::git::blob_at_branch_tip(&p.watch_root, branch, &p.relative_path)?;
+        if wqm_common::hashing::compute_bytes_hash(&bytes) != p.file_hash {
+            return None;
+        }
         let dir = tempfile::Builder::new()
             .prefix("wqm-graph-version-")
             .tempdir()
@@ -649,8 +837,7 @@ fn stage_from_git(p: &Pending) -> Option<StagedVersion> {
         let path = dir.path().join(&p.relative_path);
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, bytes).ok()?;
-        let matches = compute_file_hash(&path).is_ok_and(|hash| hash == p.file_hash);
-        matches.then_some(StagedVersion { _dir: dir, path })
+        Some(StagedVersion { _dir: dir, path })
     })
 }
 
@@ -695,7 +882,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut sweep = Sweep::start(&pool).await.unwrap();
+        let mut sweep = Sweep::start(&pool, None, &[]).await.unwrap();
         assert_eq!(
             sweep.folders,
             VecDeque::from([String::from("active"), String::from("idle")])
@@ -750,6 +937,7 @@ mod tests {
 
     fn pending(root: &Path, rel: &str, hash: &str, branches: &[&str]) -> Pending {
         Pending {
+            file_id: 1,
             tenant_id: "t".into(),
             collection: "projects".into(),
             watch_root: root.to_path_buf(),

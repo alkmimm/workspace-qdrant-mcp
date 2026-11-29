@@ -73,7 +73,9 @@
 //! present-but-mislabeled file, left for reconciliation to re-tag.
 //! See `docs/specs/21-cross-branch-dedup.md` §C.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
+
+use futures::TryStreamExt;
 
 use sqlx::SqlitePool;
 use tracing::{info, warn};
@@ -319,13 +321,11 @@ async fn prune_project_branches(
     // shipping: the elected branch changed for exactly one — the case above —
     // and every other project, including the mislabel-incident repos
     // example-tool/example-service, elected the same branch as before.)
-    let counts = branch_file_counts(pool, watch_id).await?;
+    let BranchInventory {
+        counts,
+        live_generations,
+    } = branch_inventory(pool, watch_id, &live).await?;
     let primary = elect_primary(&counts, &head);
-
-    // Which paths are still served by a generation on a LIVE branch (stage 3).
-    // Computed once per project, here, because this is the only place holding
-    // the git live set.
-    let live_generations = live_generations_by_path(pool, watch_id, &live).await?;
 
     let mut stats = BranchPruneStats::default();
     // Queued indexing work for dead branches goes first: a dead branch with
@@ -383,58 +383,77 @@ async fn prune_project_branches(
     Ok(stats)
 }
 
-/// Per-branch corpus size for one watch folder: how many distinct FILES each
-/// branch tag covers.
-///
-/// Extracted from the prune so guard 3's input is testable against the
-/// production DDL — the row-vs-file distinction is the whole point (see the
-/// caller's comment), and it can only be proven with real `tracked_files` rows.
-async fn branch_file_counts(
-    pool: &SqlitePool,
-    watch_id: &str,
-) -> Result<Vec<(String, i64)>, String> {
-    sqlx::query_as(
-        "SELECT je.value AS branch, COUNT(DISTINCT relative_path) AS n \
-         FROM tracked_files, json_each(branches) je \
-         WHERE watch_folder_id = ?1 \
-         GROUP BY je.value",
-    )
-    .bind(watch_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("query tracked branches: {e}"))
+struct BranchInventory {
+    counts: Vec<(String, i64)>,
+    live_generations: HashMap<String, Vec<i64>>,
 }
 
-/// For each `relative_path` in this watch folder, the `file_id`s of the
-/// generations that carry at least one LIVE branch tag.
-///
-/// One query per project at startup (a few thousand rows on a large repo) —
-/// the map answers "is this path still served by another generation?" for every
-/// delete this module enqueues, without a per-file query. Rows with an
-/// unparsable `branches` value are treated as carrying nothing: they can never
-/// COVER another generation (a fail-closed default — the worst case is
-/// preserving a stale row, never deleting a live one).
-async fn live_generations_by_path(
+/// Count distinct paths per branch and collect the live generations in one
+/// index-ordered pass. Identical JSON branch sets are decoded once per project.
+async fn branch_inventory(
     pool: &SqlitePool,
     watch_id: &str,
     live: &HashSet<String>,
-) -> Result<HashMap<String, Vec<i64>>, String> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT file_id, relative_path, branches FROM tracked_files WHERE watch_folder_id = ?1",
+) -> Result<BranchInventory, String> {
+    let mut rows = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT file_id, relative_path, branches FROM tracked_files
+         WHERE watch_folder_id = ?1 ORDER BY relative_path",
     )
     .bind(watch_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("query generations: {e}"))?;
+    .fetch(pool);
 
-    let mut map: HashMap<String, Vec<i64>> = HashMap::new();
-    for (file_id, relative_path, branches_json) in rows {
-        let branches: Vec<String> = serde_json::from_str(&branches_json).unwrap_or_default();
-        if branches.iter().any(|b| live.contains(b.as_str())) {
-            map.entry(relative_path).or_default().push(file_id);
+    let mut branch_sets = HashMap::new();
+    let mut counts: HashMap<String, (i64, usize)> = HashMap::new();
+    let mut live_generations: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut last_path = None;
+    let mut path_number = 0;
+
+    while let Some((file_id, path, encoded)) = rows
+        .try_next()
+        .await
+        .map_err(|e| format!("query tracked branches: {e}"))?
+    {
+        if last_path.as_deref() != Some(path.as_str()) {
+            path_number += 1;
+            last_path = Some(path.clone());
+        }
+        let (branches, has_live) = match branch_sets.entry(encoded) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                // Fail closed: malformed branch data cannot elect a corpus or
+                // justify deleting a generation.
+                let branches: Vec<String> = serde_json::from_str(e.key())
+                    .map_err(|e| format!("decode tracked branches: {e}"))?;
+                let has_live = branches.iter().any(|b| live.contains(b));
+                e.insert((branches, has_live))
+            }
+        };
+        for branch in branches.iter() {
+            match counts.get_mut(branch) {
+                Some((count, seen_path)) if *seen_path != path_number => {
+                    *count += 1;
+                    *seen_path = path_number;
+                }
+                Some(_) => {}
+                None => {
+                    counts.insert(branch.clone(), (1, path_number));
+                }
+            }
+        }
+        if *has_live {
+            live_generations.entry(path).or_default().push(file_id);
         }
     }
-    Ok(map)
+    let mut counts: Vec<_> = counts
+        .into_iter()
+        .map(|(branch, (count, _))| (branch, count))
+        .collect();
+    // Preserve the deterministic branch order when the delete budget is capped.
+    counts.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(BranchInventory {
+        counts,
+        live_generations,
+    })
 }
 
 /// Enqueue tally for one pruned branch.
@@ -610,7 +629,7 @@ mod tests {
         let rows = [
             ("a.rs", "h1", r#"["dead"]"#),
             ("a.rs", "h2", r#"["dead"]"#),
-            ("a.rs", "h3", r#"["dead","main"]"#),
+            ("a.rs", "h3", r#"["dead","main","main"]"#),
             ("b.rs", "h4", r#"["main"]"#),
         ];
         for (rel, hash, branches) in rows {
@@ -629,7 +648,12 @@ mod tests {
             .unwrap();
         }
 
-        let counts = super::branch_file_counts(&pool, "w1").await.unwrap();
+        let inventory = super::branch_inventory(&pool, "w1", &["main".to_owned()].into())
+            .await
+            .unwrap();
+        let counts = inventory.counts;
+        assert_eq!(inventory.live_generations["a.rs"], vec![3]);
+        assert_eq!(inventory.live_generations["b.rs"], vec![4]);
         let get = |b: &str| counts.iter().find(|(n, _)| n == b).map(|(_, c)| *c);
         assert_eq!(
             get("dead"),
@@ -640,6 +664,16 @@ mod tests {
 
         // Guard 3's verdict: main is the corpus, so the dead branch is prunable.
         assert_eq!(elect_primary(&counts, "main"), Some("main"));
+
+        sqlx::query("UPDATE tracked_files SET branches = 'invalid' WHERE file_id = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            super::branch_inventory(&pool, "w1", &["main".to_owned()].into())
+                .await
+                .is_err()
+        );
     }
 
     fn key_for(payload_json: &str) -> String {

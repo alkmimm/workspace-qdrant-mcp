@@ -358,14 +358,18 @@ pub fn start_queue_depth_exporter(pool: SqlitePool) -> JoinHandle<()> {
                     // Tenants that drained (in-flight == 0) get ETA = 0
                     // so the Grafana panel shows "done" instead of stale.
                     use workspace_qdrant_core::indexing_progress::{
-                        estimate_eta_seconds, eta_for_gauge, rate_files_per_sec,
+                        estimate_eta_with_rate, eta_for_gauge, rate_files_per_sec,
                     };
                     for (tenant_id, in_flight) in in_flight_by_tenant {
-                        let rate = rate_files_per_sec(&pool, &tenant_id).await;
                         // Split in_flight back into a (pending, in_progress)
                         // pair only for the API shape — the sum is what
                         // matters for ETA, so pass it all as `pending`.
-                        let eta = estimate_eta_seconds(in_flight, 0, rate);
+                        let eta = estimate_eta_with_rate(
+                            in_flight,
+                            0,
+                            rate_files_per_sec(&pool, &tenant_id),
+                        )
+                        .await;
                         METRICS.set_indexing_eta_seconds(&tenant_id, eta_for_gauge(eta));
                     }
                 }
