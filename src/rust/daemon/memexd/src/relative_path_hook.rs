@@ -22,7 +22,7 @@ use workspace_qdrant_core::schema_version::v37::{
     finalize_relative_path_migration, is_relative_path_migration_in_progress,
     mark_initial_walk_complete,
 };
-use workspace_qdrant_core::StorageClient;
+use workspace_qdrant_core::{MultiTenantConfig, StorageClient};
 use wqm_common::constants::{COLLECTION_IMAGES, COLLECTION_LIBRARIES, COLLECTION_PROJECTS};
 
 const QDRANT_RETRY_INTERVAL: Duration = Duration::from_secs(60);
@@ -30,9 +30,13 @@ const WALK_SETTLE_DELAY: Duration = Duration::from_secs(15);
 const WALK_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const DRAIN_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-pub fn spawn_if_needed(pool: SqlitePool, storage: Arc<StorageClient>) -> Option<JoinHandle<()>> {
+pub fn spawn_if_needed(
+    pool: SqlitePool,
+    storage: Arc<StorageClient>,
+    collection_config: MultiTenantConfig,
+) -> Option<JoinHandle<()>> {
     Some(tokio::spawn(async move {
-        if let Err(e) = run(pool, storage).await {
+        if let Err(e) = run(pool, storage, collection_config).await {
             error!("relative-path migration hook failed: {e}");
         }
     }))
@@ -41,6 +45,7 @@ pub fn spawn_if_needed(pool: SqlitePool, storage: Arc<StorageClient>) -> Option<
 async fn run(
     pool: SqlitePool,
     storage: Arc<StorageClient>,
+    collection_config: MultiTenantConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match is_relative_path_migration_in_progress(&pool).await {
         Ok(false) => return Ok(()),
@@ -56,7 +61,7 @@ async fn run(
     // Phase 2b: truncate Qdrant ingest collections.
     // Rules and scratchpad are user data — only truncate ingest-derived
     // collections (projects, libraries, images).
-    truncate_qdrant_collections(&storage).await;
+    truncate_qdrant_collections(&storage, &collection_config).await;
 
     // Phase 3 is implicit — watchers already started their initial walk.
     // Wait for the walk to settle so the pending count is meaningful.
@@ -70,7 +75,7 @@ async fn run(
     Ok(())
 }
 
-async fn truncate_qdrant_collections(storage: &StorageClient) {
+async fn truncate_qdrant_collections(storage: &StorageClient, config: &MultiTenantConfig) {
     let collections = [COLLECTION_PROJECTS, COLLECTION_LIBRARIES, COLLECTION_IMAGES];
 
     for name in &collections {
@@ -106,9 +111,12 @@ async fn truncate_qdrant_collections(storage: &StorageClient) {
         }
     }
 
-    // Recreate the collections so the queue processor can write into them.
+    // Reuse startup's schema so the queue can write the active model's vectors.
     loop {
-        match storage.initialize_multi_tenant_collections(None).await {
+        match storage
+            .initialize_multi_tenant_collections(Some(config.clone()))
+            .await
+        {
             Ok(result) => {
                 info!(
                     "relative-path migration: Qdrant collections recreated ({:?})",

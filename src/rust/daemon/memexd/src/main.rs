@@ -249,6 +249,7 @@ async fn run_daemon(
     let _migration_hook = relative_path_hook::spawn_if_needed(
         db_handles.queue_pool.clone(),
         Arc::clone(&qc.mirror_storage),
+        qc.collection_config,
     );
 
     info!(
