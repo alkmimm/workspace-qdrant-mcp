@@ -4,6 +4,16 @@
   "version": 1,
   "normalize": [
     {
+      "name": "posix_root_preserved",
+      "input": "/./",
+      "expected": "/"
+    },
+    {
+      "name": "windows_drive_root_preserved",
+      "input": "C:/./",
+      "expected": "C:/"
+    },
+    {
       "name": "posix_basic",
       "input": "/Users/chris",
       "expected": "/Users/chris"

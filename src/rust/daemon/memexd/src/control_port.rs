@@ -374,12 +374,37 @@ pub fn acquire(port: u16, mode: DeploymentMode) -> Result<ControlPortGuard, Cont
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
-    /// Reserve a free localhost port for tests by binding then dropping a
-    /// listener — the OS hands the same port back on the immediate
-    /// re-bind in 99%+ cases on Linux/macOS thanks to ephemeral-port
-    /// reservation latency. Adequate for unit tests; the integration
-    /// test below uses a fixed port and serial discipline.
+    /// Give a test its own environment and identity-stamp directory.
+    fn run_isolated(name: &str, vars: &[(&str, &str)], check: impl FnOnce()) {
+        const CHILD_TEST: &str = "WQM_CONTROL_PORT_CHILD_TEST";
+        let name = format!("control_port::tests::{name}");
+        if std::env::var(CHILD_TEST).as_deref() == Ok(name.as_str()) {
+            check();
+            return;
+        }
+
+        let data_dir = tempfile::tempdir().expect("create isolated data directory");
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", &name, "--color", "never"])
+            .env(CHILD_TEST, &name)
+            .env("WQM_DATA_DIR", data_dir.path())
+            .env_remove(CONTROL_PORT_ENV)
+            .env_remove("WQM_DEPLOYMENT_MODE")
+            .envs(vars.iter().copied())
+            .output()
+            .expect("run isolated control-port test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated test {name} exited {}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    /// Ask the OS for an ephemeral localhost port and release it for the test.
     fn pick_free_port() -> u16 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -389,88 +414,90 @@ mod tests {
 
     #[test]
     fn resolve_port_cli_override_wins() {
-        // Even with a config value, CLI wins.
-        let p = resolve_port(Some(9000), Some(7799)).unwrap();
-        assert_eq!(p, 9000);
+        run_isolated(
+            "resolve_port_cli_override_wins",
+            &[(CONTROL_PORT_ENV, "not-a-number")],
+            || assert_eq!(resolve_port(Some(9000), Some(7799)).unwrap(), 9000),
+        );
     }
 
     #[test]
     fn resolve_port_env_var_takes_precedence_over_config() {
-        // Use a unique env-var name guard via a one-off process-global lock
-        // would be ideal; instead, scope to a unique value and clean up.
-        // Since std::env::set_var is process-global, tests that touch
-        // WQM_CONTROL_PORT must run serially. We mark them with
-        // `_env_serial` and rely on `cargo test -- --test-threads=1`
-        // discipline plus pre-clear.
-        std::env::remove_var(CONTROL_PORT_ENV);
-        std::env::set_var(CONTROL_PORT_ENV, "8123");
-        let p = resolve_port(None, Some(7799)).unwrap();
-        std::env::remove_var(CONTROL_PORT_ENV);
-        assert_eq!(p, 8123);
+        run_isolated(
+            "resolve_port_env_var_takes_precedence_over_config",
+            &[(CONTROL_PORT_ENV, "8123")],
+            || assert_eq!(resolve_port(None, Some(7799)).unwrap(), 8123),
+        );
     }
 
     #[test]
     fn resolve_port_env_var_invalid_returns_error() {
-        std::env::remove_var(CONTROL_PORT_ENV);
-        std::env::set_var(CONTROL_PORT_ENV, "not-a-number");
-        let err = resolve_port(None, None);
-        std::env::remove_var(CONTROL_PORT_ENV);
-        assert!(err.is_err(), "non-numeric env value must error");
+        run_isolated(
+            "resolve_port_env_var_invalid_returns_error",
+            &[(CONTROL_PORT_ENV, "not-a-number")],
+            || assert!(resolve_port(None, None).is_err()),
+        );
     }
 
     #[test]
     fn resolve_port_falls_back_to_config_then_default() {
-        std::env::remove_var(CONTROL_PORT_ENV);
-        assert_eq!(resolve_port(None, Some(7800)).unwrap(), 7800);
-        assert_eq!(resolve_port(None, None).unwrap(), DEFAULT_CONTROL_PORT);
+        run_isolated(
+            "resolve_port_falls_back_to_config_then_default",
+            &[],
+            || {
+                assert_eq!(resolve_port(None, Some(7800)).unwrap(), 7800);
+                assert_eq!(resolve_port(None, None).unwrap(), DEFAULT_CONTROL_PORT);
+            },
+        );
     }
 
     #[test]
     fn deployment_mode_env_override_recognised() {
-        std::env::remove_var("WQM_DEPLOYMENT_MODE");
-        std::env::set_var("WQM_DEPLOYMENT_MODE", "docker");
-        let mode = DeploymentMode::detect();
-        std::env::remove_var("WQM_DEPLOYMENT_MODE");
-        assert_eq!(mode, DeploymentMode::Docker);
+        run_isolated(
+            "deployment_mode_env_override_recognised",
+            &[("WQM_DEPLOYMENT_MODE", "docker")],
+            || assert_eq!(DeploymentMode::detect(), DeploymentMode::Docker),
+        );
     }
 
     #[test]
     fn deployment_mode_env_override_host() {
-        std::env::remove_var("WQM_DEPLOYMENT_MODE");
-        std::env::set_var("WQM_DEPLOYMENT_MODE", "HOST");
-        let mode = DeploymentMode::detect();
-        std::env::remove_var("WQM_DEPLOYMENT_MODE");
-        assert_eq!(mode, DeploymentMode::Host);
+        run_isolated(
+            "deployment_mode_env_override_host",
+            &[("WQM_DEPLOYMENT_MODE", "HOST")],
+            || assert_eq!(DeploymentMode::detect(), DeploymentMode::Host),
+        );
     }
 
     #[test]
     fn acquire_binds_and_releases_port() {
-        let port = pick_free_port();
-        let guard = acquire(port, DeploymentMode::Host).expect("first bind succeeds");
-        assert_eq!(guard.port(), port);
-        drop(guard);
+        run_isolated("acquire_binds_and_releases_port", &[], || {
+            let port = pick_free_port();
+            let guard = acquire(port, DeploymentMode::Host).expect("first bind succeeds");
+            assert_eq!(guard.port(), port);
+            drop(guard);
 
-        // After drop, re-bind should succeed. Some platforms keep the
-        // port in TIME_WAIT; SO_REUSEADDR is platform-dependent so we
-        // tolerate transient failure by retrying once.
-        let retry = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
-        assert!(retry.is_ok(), "port must be re-bindable after drop");
+            let retry = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+            assert!(retry.is_ok(), "port must be re-bindable after drop");
+        });
     }
 
     #[test]
     fn acquire_second_bind_fails_clear_error() {
-        let port = pick_free_port();
-        let _g1 = acquire(port, DeploymentMode::Host).expect("first bind succeeds");
-        let err = acquire(port, DeploymentMode::Host).expect_err("second bind must fail");
-        let msg = err.to_string();
-        assert!(
-            msg.contains(&port.to_string()),
-            "error message must include port number: {msg}"
-        );
-        assert!(
-            msg.contains("--control-port"),
-            "error message must hint --control-port override: {msg}"
-        );
+        run_isolated("acquire_second_bind_fails_clear_error", &[], || {
+            let port = pick_free_port();
+            let _first = acquire(port, DeploymentMode::Host).expect("first bind succeeds");
+            let err = acquire(port, DeploymentMode::Host).expect_err("second bind must fail");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&port.to_string()),
+                "error message must include port number: {msg}"
+            );
+            assert!(
+                msg.contains("--control-port"),
+                "error message must hint --control-port override: {msg}"
+            );
+        });
     }
 
     #[test]
@@ -485,32 +512,30 @@ mod tests {
 
     #[test]
     fn identity_stamp_writes_and_drops_under_data_dir() {
-        // Force host mode + isolated data dir via WQM_DATA_DIR.
-        let tmp = tempfile::tempdir().expect("create tempdir");
-        let prev_data_dir = std::env::var("WQM_DATA_DIR").ok();
-        std::env::set_var("WQM_DATA_DIR", tmp.path());
-        std::env::remove_var("WQM_DEPLOYMENT_MODE");
+        run_isolated(
+            "identity_stamp_writes_and_drops_under_data_dir",
+            &[],
+            || {
+                let port = pick_free_port();
+                let guard = acquire(port, DeploymentMode::Host).expect("bind ok");
+                let stamp_path = guard.stamp_path().expect("stamp written").to_path_buf();
+                let data_dir = std::env::var_os("WQM_DATA_DIR").unwrap();
+                assert_eq!(
+                    stamp_path,
+                    PathBuf::from(data_dir).join(IDENTITY_STAMP_FILENAME)
+                );
+                let raw = fs::read_to_string(&stamp_path).unwrap();
+                let parsed: IdentityStamp = serde_json::from_str(&raw).unwrap();
+                assert_eq!(parsed.port, port);
+                assert_eq!(parsed.mode, DeploymentMode::Host);
 
-        let port = pick_free_port();
-        let guard = acquire(port, DeploymentMode::Host).expect("bind ok");
-        let stamp_path = guard.stamp_path().expect("stamp written").to_path_buf();
-        assert!(stamp_path.exists(), "stamp file present after acquire");
-        let raw = fs::read_to_string(&stamp_path).unwrap();
-        let parsed: IdentityStamp = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.port, port);
-        assert_eq!(parsed.mode, DeploymentMode::Host);
-
-        drop(guard);
-        assert!(
-            !stamp_path.exists(),
-            "stamp file removed on guard drop: {}",
-            stamp_path.display()
+                drop(guard);
+                assert!(
+                    !stamp_path.exists(),
+                    "stamp file removed on guard drop: {}",
+                    stamp_path.display()
+                );
+            },
         );
-
-        // Restore env.
-        match prev_data_dir {
-            Some(v) => std::env::set_var("WQM_DATA_DIR", v),
-            None => std::env::remove_var("WQM_DATA_DIR"),
-        }
     }
 }

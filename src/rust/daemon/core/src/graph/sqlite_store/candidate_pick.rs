@@ -437,26 +437,58 @@ async fn load_contained_by(
     tenant_id: &str,
     members: &HashSet<&str>,
 ) -> GraphDbResult<HashMap<String, String>> {
-    let rows = sqlx::query(
-        "SELECT source_node_id AS class_id, target_node_id AS member_id
-         FROM graph_edges INDEXED BY idx_edges_tenant_target
-         WHERE tenant_id = ?1 AND edge_type = 'CONTAINS'
-           AND target_node_id IN (SELECT value FROM json_each(?2))
-         ORDER BY rowid",
+    if members.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // The previous rowid-ordered map kept the last parent for each member.
+    // Seek that row directly using the same index and skip a global sort.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT member.value, (
+             SELECT e.source_node_id
+             FROM graph_edges e INDEXED BY idx_edges_tenant_target
+             WHERE e.tenant_id = ?1 AND e.target_node_id = member.value
+               AND e.edge_type = 'CONTAINS'
+             ORDER BY e.rowid DESC LIMIT 1
+         )
+         FROM json_each(?2) member",
     )
     .bind(tenant_id)
     .bind(sqlx::types::Json(members))
     .fetch_all(pool)
     .await?;
     Ok(rows
-        .iter()
-        .map(|r| {
-            (
-                r.get::<String, _>("member_id"),
-                r.get::<String, _>("class_id"),
-            )
-        })
+        .into_iter()
+        .filter_map(|(member, class)| class.map(|class| (member, class)))
         .collect())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn contained_by_keeps_latest_matching_parent_within_tenant() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::query(
+        "CREATE TABLE graph_edges
+         (tenant_id TEXT, source_node_id TEXT, target_node_id TEXT, edge_type TEXT);
+         CREATE INDEX idx_edges_tenant_target ON graph_edges (tenant_id, target_node_id);
+         INSERT INTO graph_edges VALUES
+         ('a', 'older', 'member', 'CONTAINS'),
+         ('a', 'newer', 'member', 'CONTAINS'),
+         ('a', 'call', 'member', 'CALLS'),
+         ('b', 'other-project', 'member', 'CONTAINS'),
+         ('a', 'second-parent', 'second', 'CONTAINS')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let members = ["member", "second", "absent"].into();
+    let parents = load_contained_by(&pool, "a", &members).await.unwrap();
+    assert_eq!(parents.len(), 2);
+    assert_eq!(parents["member"], "newer");
+    assert_eq!(parents["second"], "second-parent");
+    assert!(load_contained_by(&pool, "a", &HashSet::new())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 /// (source_file, imported_symbol) -> module locators, read from IMPORTS edge
