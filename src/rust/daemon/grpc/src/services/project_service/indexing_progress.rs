@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 use tracing::warn;
 use workspace_qdrant_core::indexing_progress::{
-    estimate_eta_seconds, global_rate_files_per_sec, rate_files_per_sec,
+    estimate_eta_with_rate, global_rate_files_per_sec, rate_files_per_sec,
 };
 use workspace_qdrant_core::queue_operations::{InFlightSummary, QueueManager};
 
@@ -74,11 +74,13 @@ pub(crate) async fn fetch_indexing_progress(
     // when the tenant is idle (waiting its turn in the unified queue, which
     // processes ~one tenant at a time). Without the fallback an idle tenant's
     // window goes cold and the ETA is a perpetual "warming up".
-    let rate = match rate_files_per_sec(pool, tenant_id).await {
-        Some(r) => Some(r),
-        None => global_rate_files_per_sec(pool).await,
-    };
-    let eta_seconds = estimate_eta_seconds(in_flight.pending, in_flight.in_progress, rate);
+    let eta_seconds = estimate_eta_with_rate(in_flight.pending, in_flight.in_progress, async {
+        match rate_files_per_sec(pool, tenant_id).await {
+            Some(r) => Some(r),
+            None => global_rate_files_per_sec(pool).await,
+        }
+    })
+    .await;
 
     IndexingProgress {
         pending: in_flight.pending,

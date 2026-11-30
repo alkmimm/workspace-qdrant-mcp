@@ -834,6 +834,40 @@ async fn test_file_metadata_stats_normalizes_null_branch_to_none_literal() {
 }
 
 #[tokio::test]
+async fn metadata_stats_expand_shared_branch_sets_and_keep_unbranched_files() {
+    let tmp = TempDir::new().unwrap();
+    let manager = SearchDbManager::new(tmp.path().join("search.db"))
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO file_metadata (file_id, tenant_id, file_path, branches, size_bytes, fts5_skipped)
+           VALUES (1, 'project', 'a.rs', '["main","topic"]', 10, 1),
+                  (2, 'project', 'b.rs', '["main","topic"]', 20, 0),
+                  (3, 'project', 'c.rs', '["topic","main"]', NULL, 0),
+                  (4, 'project', 'd.rs', '[]', 5, 0),
+                  (5, 'other', 'a.rs', '["main","topic"]', 100, 0)"#,
+    )
+    .execute(manager.pool())
+    .await
+    .unwrap();
+    let stats = manager
+        .file_metadata_stats_by_tenant_branch()
+        .await
+        .unwrap();
+    let get = |tenant: &str, branch: &str| {
+        stats
+            .iter()
+            .find(|s| s.tenant_id == tenant && s.branch == branch)
+            .map(|s| (s.file_count, s.total_bytes, s.skipped_count))
+    };
+    assert_eq!(stats.len(), 5);
+    assert_eq!(get("project", "main"), Some((3, 30, 1)));
+    assert_eq!(get("project", "topic"), Some((3, 30, 1)));
+    assert_eq!(get("project", "(none)"), Some((1, 5, 0)));
+    assert_eq!(get("other", "topic"), Some((1, 100, 0)));
+}
+
+#[tokio::test]
 async fn stats_reader_skips_unchanged_ticks_and_refreshes_after_external_commit() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("search.db");

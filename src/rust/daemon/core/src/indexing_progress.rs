@@ -24,88 +24,47 @@ pub const MIN_RATE_WINDOW_SECONDS: i64 = 60;
 /// confusing than useful.
 pub const ETA_CAP_SECONDS: i64 = 24 * 60 * 60;
 
-/// Compute the recent indexing rate (files / sec) for a tenant from
-/// `tracked_files.updated_at`. Returns `None` when:
-///   - the SQL query fails (callers degrade gracefully — ETA is best-effort)
-///   - the observed window is shorter than [`MIN_RATE_WINDOW_SECONDS`]
-///   - no rows updated in the last [`RATE_WINDOW_SECONDS`]
-///
-/// SQL relies on `strftime('%s', …)` to keep the arithmetic monotonic
-/// with the daemon's wall clock and avoid parsing ISO timestamps in Rust.
+/// SQLite can index ISO timestamps, including legacy values with offsets.
+/// Ignore malformed values and special values like "now" that would make
+/// the index expression non-deterministic.
+pub(crate) const TRACKED_UPDATE_EPOCH_SQL: &str =
+    "CASE WHEN updated_at GLOB '[0-9][0-9][0-9][0-9]-*' THEN unixepoch(updated_at) END";
+
+/// Estimate the recent indexing rate for one tenant.
 pub async fn rate_files_per_sec(pool: &SqlitePool, tenant_id: &str) -> Option<f64> {
-    let row = sqlx::query(
-        r#"
-        SELECT
-            CAST(SUM(CASE
-                WHEN strftime('%s','now') - strftime('%s', tf.updated_at) <= ?2
-                THEN 1 ELSE 0 END) AS INTEGER) AS recent_count,
-            CAST(strftime('%s','now') AS INTEGER)
-                - CAST(strftime('%s', MIN(tf.updated_at)) AS INTEGER) AS window_seconds
-        FROM tracked_files tf
-        JOIN watch_folders wf ON tf.watch_folder_id = wf.watch_id
-        WHERE wf.tenant_id = ?1
-          AND strftime('%s','now') - strftime('%s', tf.updated_at) <= ?2
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(RATE_WINDOW_SECONDS)
-    .fetch_one(pool)
-    .await
-    .ok()?;
-
-    use sqlx::Row;
-    let recent: i64 = row
-        .try_get::<Option<i64>, _>("recent_count")
-        .ok()?
-        .unwrap_or(0);
-    let window: i64 = row
-        .try_get::<Option<i64>, _>("window_seconds")
-        .ok()?
-        .unwrap_or(0);
-
-    rate_from_window(recent, window)
+    recent_rate(pool, Some(tenant_id), chrono::Utc::now().timestamp()).await
 }
 
-/// Compute the **daemon-wide** indexing rate (files / sec) across every tenant,
-/// from `tracked_files.updated_at`. Same windowing and cold-start guard as
-/// [`rate_files_per_sec`], but without the per-tenant filter.
-///
-/// This is the fallback the ETA uses when a single tenant's own rate is
-/// unavailable. The unified queue processes roughly one tenant at a time, so a
-/// tenant that is *waiting its turn* writes no `tracked_files` rows and its
-/// per-tenant window goes cold (`recent = 0`) — yielding a perpetual
-/// "warming up". The global window stays warm as long as the daemon is making
-/// progress *anywhere*, so callers can surface a realistic "time to process N
-/// items at the daemon's current throughput" instead of nothing.
+/// Fall back to progress across all tenants when a tenant is waiting its turn.
 pub async fn global_rate_files_per_sec(pool: &SqlitePool) -> Option<f64> {
-    let row = sqlx::query(
-        r#"
-        SELECT
-            CAST(SUM(CASE
-                WHEN strftime('%s','now') - strftime('%s', tf.updated_at) <= ?1
-                THEN 1 ELSE 0 END) AS INTEGER) AS recent_count,
-            CAST(strftime('%s','now') AS INTEGER)
-                - CAST(strftime('%s', MIN(tf.updated_at)) AS INTEGER) AS window_seconds
-        FROM tracked_files tf
-        WHERE strftime('%s','now') - strftime('%s', tf.updated_at) <= ?1
-        "#,
+    recent_rate(pool, None, chrono::Utc::now().timestamp()).await
+}
+
+fn recent_rate_sql(for_tenant: bool) -> String {
+    let filter = if for_tenant {
+        "AND EXISTS (
+             SELECT 1 FROM watch_folders wf
+             WHERE wf.watch_id = tf.watch_folder_id AND wf.tenant_id = ?2
+         )"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT COUNT(*), MIN({TRACKED_UPDATE_EPOCH_SQL})
+         FROM tracked_files tf
+         WHERE ({TRACKED_UPDATE_EPOCH_SQL}) >= ?1 {filter}"
     )
-    .bind(RATE_WINDOW_SECONDS)
-    .fetch_one(pool)
-    .await
-    .ok()?;
+}
 
-    use sqlx::Row;
-    let recent: i64 = row
-        .try_get::<Option<i64>, _>("recent_count")
-        .ok()?
-        .unwrap_or(0);
-    let window: i64 = row
-        .try_get::<Option<i64>, _>("window_seconds")
-        .ok()?
-        .unwrap_or(0);
-
-    rate_from_window(recent, window)
+async fn recent_rate(pool: &SqlitePool, tenant_id: Option<&str>, now: i64) -> Option<f64> {
+    let sql = recent_rate_sql(tenant_id.is_some());
+    let query = sqlx::query_as::<_, (i64, Option<i64>)>(&sql).bind(now - RATE_WINDOW_SECONDS);
+    let query = match tenant_id {
+        Some(tenant) => query.bind(tenant),
+        None => query,
+    };
+    let (recent, oldest) = query.fetch_one(pool).await.ok()?;
+    rate_from_window(recent, now - oldest?)
 }
 
 /// Turn a `(recent_count, window_seconds)` pair into a files/sec rate, applying
@@ -138,6 +97,18 @@ pub fn estimate_eta_seconds(pending: i64, in_progress: i64, rate: Option<f64>) -
     Some(capped)
 }
 
+/// Observe the indexing rate only when the queue has work to estimate.
+pub async fn estimate_eta_with_rate(
+    pending: i64,
+    in_progress: i64,
+    rate: impl std::future::Future<Output = Option<f64>>,
+) -> Option<i64> {
+    if pending + in_progress <= 0 {
+        return Some(0);
+    }
+    estimate_eta_seconds(pending, in_progress, rate.await)
+}
+
 /// Sentinel value used in the Prometheus gauge to indicate "unknown".
 /// Prometheus has no native null; PromQL can filter via `>= 0` to
 /// hide rows where the daemon can't estimate yet.
@@ -151,6 +122,75 @@ pub fn eta_for_gauge(eta_seconds: Option<i64>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_eta_does_not_observe_rate() {
+        let rate = async { panic!("an empty queue does not need a rate") };
+        assert_eq!(estimate_eta_with_rate(0, 0, rate).await, Some(0));
+        assert_eq!(
+            estimate_eta_with_rate(3, 1, std::future::ready(Some(2.0))).await,
+            Some(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_rate_uses_migrated_index_and_respects_tenant_and_time_zone() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let manager = crate::SchemaManager::new(pool.clone());
+        manager.run_migrations().await.unwrap();
+        sqlx::query(
+            "INSERT INTO watch_folders (watch_id, tenant_id, path, collection, created_at, updated_at)
+             VALUES ('a', 'project-a', '/a', 'projects', '', ''),
+                    ('b', 'project-b', '/b', 'projects', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = 1_800_000_000;
+        for (n, watch, updated_at) in [
+            (1, "a", "2027-01-15T07:57:00Z"),
+            (2, "a", "2027-01-15T04:58:00-03:00"),
+            (3, "a", "2027-01-15 07:50:00"),
+            (4, "a", "now"),
+            (5, "b", "2027-01-15T07:56:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO tracked_files
+                 (watch_folder_id, relative_path, file_mtime, file_hash, created_at, updated_at)
+                 VALUES (?1, ?2, '', 'hash', '', ?3)",
+            )
+            .bind(watch)
+            .bind(format!("{n}.rs"))
+            .bind(updated_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            recent_rate(&pool, Some("project-a"), now).await,
+            Some(2.0 / 180.0)
+        );
+        assert_eq!(recent_rate(&pool, None, now).await, Some(3.0 / 240.0));
+        assert_eq!(recent_rate(&pool, Some("absent"), now).await, None);
+        for tenant in [None, Some("project-a")] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", recent_rate_sql(tenant.is_some()));
+            let query = sqlx::query(&sql).bind(now - RATE_WINDOW_SECONDS);
+            let query = match tenant {
+                Some(tenant) => query.bind(tenant),
+                None => query,
+            };
+            let plan = query.fetch_all(&pool).await.unwrap();
+            use sqlx::Row;
+            assert!(plan.iter().any(|row| {
+                let detail: &str = row.get(3);
+                detail.contains("idx_tracked_files_indexing_epoch") && detail.contains(">?")
+            }));
+        }
+    }
 
     #[test]
     fn rate_from_window_warming_up_below_min_window() {

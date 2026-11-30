@@ -59,6 +59,7 @@ mod v47;
 mod v48;
 mod v49;
 mod v50;
+mod v51;
 
 use sqlx::{pool::PoolConnection, sqlite::SqliteRow, Executor, Row, Sqlite, SqlitePool};
 use thiserror::Error;
@@ -180,7 +181,7 @@ impl Drop for ForeignKeysGuard {
 }
 
 /// Current schema version - increment when adding new migrations
-pub const CURRENT_SCHEMA_VERSION: i32 = 50;
+pub const CURRENT_SCHEMA_VERSION: i32 = 51;
 
 /// Errors that can occur during schema operations
 #[derive(Error, Debug)]
@@ -380,6 +381,7 @@ impl SchemaManager {
         registry.register(Box::new(v48::V48Migration));
         registry.register(Box::new(v49::V49Migration));
         registry.register(Box::new(v50::V50Migration));
+        registry.register(Box::new(v51::V51Migration));
         registry
     }
 

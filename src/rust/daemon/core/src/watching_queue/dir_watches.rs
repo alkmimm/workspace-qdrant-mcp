@@ -58,6 +58,18 @@ pub(super) fn dir_changes(event: &Event) -> Vec<DirChange> {
         | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
             changes.extend(event.paths.iter().map(removed))
         }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => {
+            // FSEvents reports the two paths of a rename independently.
+            for path in &event.paths {
+                match std::fs::metadata(path) {
+                    Ok(metadata) if metadata.is_dir() => changes.push(added(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        changes.push(removed(path));
+                    }
+                    _ => {}
+                }
+            }
+        }
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
             if let [from, to] = event.paths.as_slice() {
                 changes.push(removed(from));

@@ -54,7 +54,7 @@ fn windows_drive_prefix_len(s: &str) -> Option<usize> {
 /// # Errors
 ///
 /// Returns a [`PathError`] when any rule fails: relative input,
-/// `..` present, non-UTF-8 segment, empty result, or NUL byte.
+/// `..` present, non-UTF-8 segment, empty input, or NUL byte.
 pub(super) fn normalize_path(input: &str) -> Result<String, PathError> {
     if input.is_empty() {
         return Err(PathError::EmptyPath);
@@ -112,13 +112,5 @@ pub(super) fn normalize_path(input: &str) -> Result<String, PathError> {
         parts.push(component);
     }
 
-    if parts.is_empty() {
-        return Err(PathError::EmptyPath);
-    }
-
-    if prefix.is_empty() {
-        Ok(format!("/{}", parts.join("/")))
-    } else {
-        Ok(format!("{prefix}/{}", parts.join("/")))
-    }
+    Ok(format!("{prefix}/{}", parts.join("/")))
 }

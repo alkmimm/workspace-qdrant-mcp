@@ -112,15 +112,20 @@ async fn file_metadata_stats<'e>(
     // still contribute to the gauge under the literal "(none)" branch label —
     // dropping them would silently undercount indexed files.
     let rows: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT \
-             fm.tenant_id, \
+        "WITH branch_sets AS (
+             SELECT tenant_id, branches, COUNT(*) AS file_count,
+                    COALESCE(SUM(size_bytes), 0) AS total_bytes,
+                    SUM(CASE WHEN fts5_skipped = 1 THEN 1 ELSE 0 END) AS skipped_count
+             FROM file_metadata
+             GROUP BY tenant_id, branches
+         )
+         SELECT \
+             s.tenant_id, \
              COALESCE(je.value, '(none)') AS branch, \
-             COUNT(*) AS file_count, \
-             COALESCE(SUM(fm.size_bytes), 0) AS total_bytes, \
-             COALESCE(SUM(CASE WHEN fm.fts5_skipped = 1 THEN 1 ELSE 0 END), 0) AS skipped_count \
-         FROM file_metadata fm \
-         LEFT JOIN json_each(fm.branches) je \
-         GROUP BY fm.tenant_id, COALESCE(je.value, '(none)')",
+             SUM(s.file_count), SUM(s.total_bytes), SUM(s.skipped_count)
+         FROM branch_sets s \
+         LEFT JOIN json_each(s.branches) je \
+         GROUP BY s.tenant_id, COALESCE(je.value, '(none)')",
     )
     .fetch_all(executor)
     .await?;

@@ -37,6 +37,8 @@ pub struct QueueComponents {
     pub watch_pool: SqlitePool,
     /// Mirror storage for rules backfill.
     pub mirror_storage: Arc<StorageClient>,
+    /// The same collection settings are used when v37 recreates the ingest collections.
+    pub collection_config: MultiTenantConfig,
     /// Active dense embedding provider used by the indexing/queue path and the
     /// background `ProviderHealthMonitor` / watchdog.
     pub dense_provider: Arc<dyn DenseProvider>,
@@ -155,7 +157,7 @@ fn create_embedding_generator(
 /// without completing items, leaking memory. We retry with exponential
 /// backoff up to ~90 seconds before giving up (the circuit breaker recovery
 /// loop will continue trying in the background).
-async fn wait_for_qdrant_and_init(storage_client: &StorageClient, vector_size: u64) {
+async fn wait_for_qdrant_and_init(storage_client: &StorageClient, config: &MultiTenantConfig) {
     const MAX_ATTEMPTS: u32 = 10;
     const INITIAL_DELAY_MS: u64 = 1000;
 
@@ -163,7 +165,7 @@ async fn wait_for_qdrant_and_init(storage_client: &StorageClient, vector_size: u
         match storage_client.test_connection().await {
             Ok(true) => {
                 info!("Qdrant is ready (attempt {}/{})", attempt, MAX_ATTEMPTS);
-                init_qdrant_collections(storage_client, vector_size).await;
+                init_qdrant_collections(storage_client, config).await;
                 return;
             }
             _ => {
@@ -187,17 +189,13 @@ async fn wait_for_qdrant_and_init(storage_client: &StorageClient, vector_size: u
 }
 
 /// Initialize multi-tenant Qdrant collections (idempotent).
-async fn init_qdrant_collections(storage_client: &StorageClient, vector_size: u64) {
+async fn init_qdrant_collections(storage_client: &StorageClient, config: &MultiTenantConfig) {
     info!(
         "Initializing Qdrant collections at vector_size={} (active provider dim)",
-        vector_size
+        config.vector_size
     );
-    let mt_config = MultiTenantConfig {
-        vector_size,
-        ..MultiTenantConfig::default()
-    };
     match storage_client
-        .initialize_multi_tenant_collections(Some(mt_config))
+        .initialize_multi_tenant_collections(Some(config.clone()))
         .await
     {
         Ok(result) => {
@@ -354,8 +352,11 @@ pub async fn initialize(
     let storage_config = StorageConfig::daemon_mode();
     info!("Connecting to Qdrant at: {}", storage_config.url);
     let storage_client = Arc::new(StorageClient::with_config(storage_config));
-    let active_dim = daemon_config.embedding.output_dim as u64;
-    wait_for_qdrant_and_init(&storage_client, active_dim).await;
+    let collection_config = MultiTenantConfig {
+        vector_size: daemon_config.embedding.output_dim as u64,
+        ..MultiTenantConfig::default()
+    };
+    wait_for_qdrant_and_init(&storage_client, &collection_config).await;
 
     let allowed_extensions = Arc::new(AllowedExtensions::default());
     info!("File type allowlist initialized (90+ project extensions, library extensions active)");
@@ -405,6 +406,7 @@ pub async fn initialize(
         queue_health,
         watch_pool,
         mirror_storage,
+        collection_config,
         dense_provider,
         query_dense_provider: query_provider,
     })
