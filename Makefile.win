@@ -45,6 +45,12 @@ CLAUDE_CODE_CONFIG ?= $(USERPROFILE)\.claude.json
 CLAUDE_CODE_TRANSPORT ?= http
 CLAUDE_CODE_TOKEN_MODE ?= ref
 CLAUDE_BEARER_TOKEN_ENV_VAR ?= MCP_HTTP_TOKEN
+# Cursor / Grok Build user-global MCP config (%USERPROFILE%\.cursor\mcp.json).
+# Never a project-level .cursor\mcp.json in this repo. See `apply-config-cursor`.
+CURSOR_MCP_CONFIG ?= $(USERPROFILE)\.cursor\mcp.json
+CURSOR_TRANSPORT ?= http
+CURSOR_TOKEN_MODE ?= ref
+CURSOR_BEARER_TOKEN_ENV_VAR ?= MCP_HTTP_TOKEN
 # TOOLS list lives in src/typescript/mcp-server/src/constants/mcp-public-config.json.
 # Override here only for ad-hoc experiments; otherwise leave unset so gen-mcp-config.ps1
 # reads from the JSON (single source of truth, verified by config-drift.test.ts).
@@ -112,7 +118,7 @@ FASTEMBED_DAEMON_ARGS = -RepoDir "$(REPO)" -CacheDir "$(FASTEMBED_CACHE_DIR)" -Q
 	build-ts test-ts typecheck-ts build-rust \
 	start-daemon start-daemon-fastembed \
 	config config-fastembed config-claude-http \
-	apply-config apply-config-fastembed apply-config-claude-http apply-config-claude-code \
+	apply-config apply-config-fastembed apply-config-claude-http apply-config-claude-code apply-config-cursor \
 	codex-open register \
 	smoke smoke-full semantic-smoke semantic-search-library-smoke semantic-search-project-smoke \
 	status clean \
@@ -166,6 +172,7 @@ help:
 	@Write-Host "  config/apply-config - gera/aplica configs Claude Desktop (http://localhost:50051) e Codex HTTP (http://localhost:6335/mcp)"
 	@Write-Host "  config-claude-http/apply-config-claude-http - Claude Desktop via mcp-remote bridge para o container HTTP (:6335/mcp). Requer: npm install -g mcp-remote"
 	@Write-Host "  apply-config-claude-code - registra workspace-qdrant no config do Claude CODE (%USERPROFILE%\.claude.json) que os CHIPS leem (NAO e o claude_desktop_config.json)"
+	@Write-Host "  apply-config-cursor - registra workspace-qdrant no config global do Cursor/Grok Build (%USERPROFILE%\.cursor\mcp.json)"
 	@Write-Host "  config-fastembed/apply-config-fastembed - mesma base, com Codex/Claude no fluxo FastEmbed local (http://localhost:55151)"
 	@Write-Host "  codex-open          - abre o Codex carregando MCP_HTTP_TOKEN de docker/.env"
 	@Write-Host "  register            - registra PROJECT no wqm"
@@ -568,7 +575,15 @@ apply-config-claude-http:
 # config to .claude.json.bak-register-<ts>. Override the shape with e.g.
 # CLAUDE_CODE_TRANSPORT=mcp-remote CLAUDE_CODE_TOKEN_MODE=literal.
 apply-config-claude-code:
-	@$$py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } elseif (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { Write-Error 'python nao encontrado no PATH; instale Python 3 ou rode scripts\register-claude-code-mcp.py manualmente'; exit 1 }; & $$py "$(REPO)\scripts\register-claude-code-mcp.py" --config "$(CLAUDE_CODE_CONFIG)" --server-name "$(SERVER_NAME)" --url "http://localhost:$(MCP_HTTP_PORT)/mcp" --transport "$(CLAUDE_CODE_TRANSPORT)" --token-mode "$(CLAUDE_CODE_TOKEN_MODE)" --bearer-token-env-var "$(CLAUDE_BEARER_TOKEN_ENV_VAR)"
+	@$$py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } elseif (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { Write-Error 'python nao encontrado no PATH; instale Python 3 ou rode scripts\register-mcp-client.py manualmente'; exit 1 }; & $$py "$(REPO)\scripts\register-mcp-client.py" --client claude-code --config "$(CLAUDE_CODE_CONFIG)" --server-name "$(SERVER_NAME)" --url "http://localhost:$(MCP_HTTP_PORT)/mcp" --transport "$(CLAUDE_CODE_TRANSPORT)" --token-mode "$(CLAUDE_CODE_TOKEN_MODE)" --bearer-token-env-var "$(CLAUDE_BEARER_TOKEN_ENV_VAR)"
+
+# Register workspace-qdrant in the user-global Cursor / Grok Build config
+# (%USERPROFILE%\.cursor\mcp.json). Idempotent; backs up the previous config to
+# mcp.json.bak-register-<ts>. TOKEN_MODE=ref writes ${env:MCP_HTTP_TOKEN}, so the
+# variable must be in the env Cursor is launched with; CURSOR_TOKEN_MODE=literal
+# embeds the value instead.
+apply-config-cursor:
+	@$$py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } elseif (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { Write-Error 'python nao encontrado no PATH; instale Python 3 ou rode scripts\register-mcp-client.py manualmente'; exit 1 }; & $$py "$(REPO)\scripts\register-mcp-client.py" --client cursor --config "$(CURSOR_MCP_CONFIG)" --server-name "$(SERVER_NAME)" --url "http://localhost:$(MCP_HTTP_PORT)/mcp" --transport "$(CURSOR_TRANSPORT)" --token-mode "$(CURSOR_TOKEN_MODE)" --bearer-token-env-var "$(CURSOR_BEARER_TOKEN_ENV_VAR)"
 
 apply-config-fastembed:
 	.\scripts\windows\gen-mcp-config.ps1 -RepoDir "$(REPO)" -ServerName "$(SERVER_NAME)" -QdrantUrl "$(QDRANT_URL)" -DaemonEndpoint "$(FASTEMBED_DAEMON_ENDPOINT)" -CodexTransport stdio -ToolCsv "$(TOOLS)" -ConfigSuffix ".fastembed" -ApplyClaude -ApplyCodex
