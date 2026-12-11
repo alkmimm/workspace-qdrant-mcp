@@ -325,7 +325,7 @@ Write-Host "  $codexOut"
 # AND the background "chips" it spawns read. A server registered only here is
 # invisible to Claude Code / chips. To register for Claude Code, use:
 #   make -f Makefile.win apply-config-claude-code
-#   (or: python scripts\register-claude-code-mcp.py)
+#   (or: python scripts\register-mcp-client.py --client claude-code)
 if ($ApplyClaude) {
   $dir = Split-Path -Parent $ClaudeConfigPath
   New-Item -ItemType Directory -Force -Path $dir | Out-Null

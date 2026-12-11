@@ -47,6 +47,14 @@ CLAUDE_CODE_MCP_URL ?= http://localhost:$(MCP_HTTP_PORT)/mcp
 CLAUDE_CODE_TRANSPORT ?= http
 CLAUDE_CODE_TOKEN_MODE ?= ref
 CLAUDE_BEARER_TOKEN_ENV_VAR ?= MCP_HTTP_TOKEN
+# Cursor / Grok Build user-global MCP config. Never a project-level
+# .cursor/mcp.json in this repo.
+CURSOR_MCP_CONFIG ?= $(HOME)/.cursor/mcp.json
+CURSOR_MCP_NAME ?= workspace-qdrant
+CURSOR_MCP_URL ?= http://localhost:$(MCP_HTTP_PORT)/mcp
+CURSOR_TRANSPORT ?= http
+CURSOR_TOKEN_MODE ?= ref
+CURSOR_BEARER_TOKEN_ENV_VAR ?= MCP_HTTP_TOKEN
 LOG_TAIL ?= 50
 MARKER ?=
 
@@ -87,7 +95,7 @@ DB_BACKUP_KEEP ?= 2
 	autopull autopull-dry-run autopull-install autopull-status \
 	build-images mcp-rebuild memexd-recreate \
 	backup-db rehearse-migrations \
-	codex-register claude-register \
+	codex-register claude-register cursor-register \
 	health-quick scan register-all watch reindex reindex-status coverage-audit hooks-install clean \
 	mem-watch-start mem-watch mem-watch-stop
 
@@ -132,6 +140,10 @@ help:
 	@echo "Claude Code integration (chips read ~/.claude.json, NOT the desktop config):"
 	@echo "  claude-register  create/update workspace-qdrant in the Claude Code config"
 	@echo "                   (config: $(CLAUDE_CODE_CONFIG); TRANSPORT=$(CLAUDE_CODE_TRANSPORT), TOKEN_MODE=$(CLAUDE_CODE_TOKEN_MODE))"
+	@echo "------------------------------------------------------------"
+	@echo "Cursor / Grok Build integration (user-global config, never a project .cursor/mcp.json):"
+	@echo "  cursor-register  create/update workspace-qdrant in the Cursor MCP config"
+	@echo "                   (config: $(CURSOR_MCP_CONFIG); TRANSPORT=$(CURSOR_TRANSPORT), TOKEN_MODE=$(CURSOR_TOKEN_MODE))"
 	@echo "------------------------------------------------------------"
 	@echo "Observability / indexing:"
 	@echo "  health-quick     curl the MCP /admin/api/health endpoint"
@@ -421,13 +433,29 @@ codex-register:
 # previous config to ~/.claude.json.bak-register-<ts>. Override the shape with
 # e.g. CLAUDE_CODE_TRANSPORT=mcp-remote CLAUDE_CODE_TOKEN_MODE=literal.
 claude-register:
-	@python3 "$(REPO)/scripts/register-claude-code-mcp.py" \
+	@python3 "$(REPO)/scripts/register-mcp-client.py" \
+		--client claude-code \
 		--config "$(CLAUDE_CODE_CONFIG)" \
 		--server-name "$(CLAUDE_CODE_MCP_NAME)" \
 		--url "$(CLAUDE_CODE_MCP_URL)" \
 		--transport "$(CLAUDE_CODE_TRANSPORT)" \
 		--token-mode "$(CLAUDE_CODE_TOKEN_MODE)" \
 		--bearer-token-env-var "$(CLAUDE_BEARER_TOKEN_ENV_VAR)"
+
+# Register the containerized Streamable HTTP server in the user-global Cursor /
+# Grok Build config (~/.cursor/mcp.json). Idempotent; backs up the previous
+# config to mcp.json.bak-register-<ts>. TOKEN_MODE=ref writes
+# ${env:MCP_HTTP_TOKEN}, so the variable must be in the env Cursor is launched
+# with; use CURSOR_TOKEN_MODE=literal to embed the value instead.
+cursor-register:
+	@python3 "$(REPO)/scripts/register-mcp-client.py" \
+		--client cursor \
+		--config "$(CURSOR_MCP_CONFIG)" \
+		--server-name "$(CURSOR_MCP_NAME)" \
+		--url "$(CURSOR_MCP_URL)" \
+		--transport "$(CURSOR_TRANSPORT)" \
+		--token-mode "$(CURSOR_TOKEN_MODE)" \
+		--bearer-token-env-var "$(CURSOR_BEARER_TOKEN_ENV_VAR)"
 
 # ── Observability / indexing ─────────────────────────────────────────────────
 #

@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Register the workspace-qdrant MCP server in the *Claude Code* client config.
+"""Register the workspace-qdrant MCP server in a JSON-configured MCP client.
+
+Clients (``--client``):
+
+* ``claude-code`` — ``~/.claude.json`` (Claude Code and its chips; see below).
+* ``cursor`` — ``~/.cursor/mcp.json`` (Cursor / Grok Build, global scope). Cursor
+  has no ``type`` key for remote servers and expands env refs as ``${env:VAR}``.
+  The user-global file is used on purpose: this repo must not carry a project
+  ``.mcp.json`` / ``.cursor/mcp.json``.
 
 Why this exists (and why it is separate from ``gen-mcp-config.ps1``):
 
@@ -20,8 +28,9 @@ Safe by construction: the whole config is round-tripped through Python's ``json`
 (no depth-limited re-serialisation that could truncate the large ~/.claude.json),
 the previous file is copied to a timestamped ``.bak-register-*`` backup, and the
 new file is written atomically (temp + replace). The bearer token is never
-printed. By default the entry references the token via ``${MCP_HTTP_TOKEN}`` so no
-secret is written to disk (Claude Code expands it at load time); pass
+printed. By default the entry references the token via ``${MCP_HTTP_TOKEN}``
+(``${env:MCP_HTTP_TOKEN}`` for Cursor) so no secret is written to disk (the client
+expands it at load time); pass
 ``--token-mode literal`` to embed the resolved value instead.
 """
 
@@ -40,16 +49,36 @@ from pathlib import Path
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+CLIENTS = {
+    "claude-code": {
+        "label": "Claude Code",
+        "config": Path(".claude.json"),
+        "token_ref": "${{{var}}}",
+        "http_type": "http",
+        "restart_hint": "Restart the Claude app so new sessions / chips pick up the change.",
+    },
+    "cursor": {
+        "label": "Cursor",
+        "config": Path(".cursor") / "mcp.json",
+        "token_ref": "${{env:{var}}}",
+        "http_type": None,
+        "restart_hint": "Cursor reloads mcp.json automatically; if the server does not "
+        "appear, toggle it in Settings > MCP or reload the window.",
+    },
+}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Register workspace-qdrant in the Claude Code (~/.claude.json) config.",
+        description="Register workspace-qdrant in a JSON-configured MCP client.",
     )
+    parser.add_argument("--client", choices=sorted(CLIENTS), default="claude-code")
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path.home() / ".claude.json",
-        help="Claude Code user config (default: ~/.claude.json / %%USERPROFILE%%\\.claude.json)",
+        default=None,
+        help="Client config file (default: ~/.claude.json for claude-code, "
+        "~/.cursor/mcp.json for cursor; %%USERPROFILE%% on Windows)",
     )
     parser.add_argument("--server-name", default="workspace-qdrant")
     parser.add_argument("--url", default="http://localhost:6335/mcp")
@@ -58,7 +87,7 @@ def parse_args() -> argparse.Namespace:
         choices=["http", "mcp-remote"],
         default="http",
         help=(
-            "http = Claude Code native Streamable-HTTP (no proxy process, less "
+            "http = the client's native Streamable-HTTP (no proxy process, less "
             "reconnect churn, recommended); mcp-remote = stdio bridge via the "
             "mcp-remote proxy (parity with the Claude Desktop app entry)."
         ),
@@ -69,8 +98,8 @@ def parse_args() -> argparse.Namespace:
         choices=["ref", "literal"],
         default="ref",
         help=(
-            "ref = write '${VAR}' and let Claude Code expand it at load (no secret "
-            "on disk; needs VAR present in the session environment). literal = "
+            "ref = write an env reference and let the client expand it at load (no "
+            "secret on disk; needs VAR present in the client's environment). literal = "
             "resolve VAR now and embed the value in the config file."
         ),
     )
@@ -81,12 +110,15 @@ def parse_args() -> argparse.Namespace:
         "Default: auto-detect via `npm root -g`.",
     )
     parser.add_argument("--dry-run", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.config is None:
+        args.config = Path.home() / CLIENTS[args.client]["config"]
+    return args
 
 
-def resolve_token(mode: str, var: str) -> str:
+def resolve_token(client: str, mode: str, var: str) -> str:
     if mode == "ref":
-        return "${" + var + "}"
+        return CLIENTS[client]["token_ref"].format(var=var)
     value = os.environ.get(var, "").strip()
     if not value:
         raise SystemExit(
@@ -122,11 +154,13 @@ def resolve_proxy(explicit: str) -> str:
 
 def build_entry(args: argparse.Namespace, header_token: str) -> dict:
     if args.transport == "http":
-        return {
-            "type": "http",
-            "url": args.url,
-            "headers": {"Authorization": f"Bearer {header_token}"},
-        }
+        entry: dict = {}
+        http_type = CLIENTS[args.client]["http_type"]
+        if http_type:
+            entry["type"] = http_type
+        entry["url"] = args.url
+        entry["headers"] = {"Authorization": f"Bearer {header_token}"}
+        return entry
     proxy = resolve_proxy(args.mcp_remote_proxy)
     return {
         "command": "node",
@@ -145,7 +179,7 @@ def main() -> int:
     if not SERVER_NAME_RE.fullmatch(args.server_name):
         raise SystemExit("server name may contain only letters, digits, '-' and '_'")
 
-    header_token = resolve_token(args.token_mode, args.bearer_token_env_var)
+    header_token = resolve_token(args.client, args.token_mode, args.bearer_token_env_var)
     entry = build_entry(args, header_token)
 
     config_path = args.config.expanduser()
@@ -195,14 +229,15 @@ def main() -> int:
     if args.server_name not in verify.get("mcpServers", {}):
         raise SystemExit("post-write verification failed: server not present.")
 
-    print(f"{action}d '{args.server_name}' in {config_path}")
+    print(f"{action.rstrip('e')}ed '{args.server_name}' in {config_path}")
     print(f"  transport={args.transport} token-mode={args.token_mode} entry={redact(entry)}")
     if args.token_mode == "literal":
         print("  note: a literal token is now stored in the config file.")
     else:
-        print(f"  note: token is referenced as ${{{args.bearer_token_env_var}}}; "
-              f"ensure it is set in the environment Claude Code (and its chips) inherit.")
-    print("Restart the Claude app so new sessions / chips pick up the change.")
+        client = CLIENTS[args.client]
+        print(f"  note: token is referenced as {header_token}; "
+              f"ensure {args.bearer_token_env_var} is set in the environment {client['label']} inherits.")
+    print(CLIENTS[args.client]["restart_hint"])
     return 0
 
 
