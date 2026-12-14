@@ -193,6 +193,11 @@ groups:
         expr: |
           max by (container_id) (increase(container_oom_events_total{job="cadvisor"}[1h]))
             * on (container_id) group_left (container_name, service) wqm:container_info
+      # Summed over the container's block devices (cAdvisor diskIO).
+      - record: wqm:container_disk_write_bytes:rate5m
+        expr: |
+          sum by (container_id) (rate(container_fs_writes_bytes_total{job="cadvisor"}[5m]))
+            * on (container_id) group_left (container_name, service) wqm:container_info
 
   # ── Resource pressure ───────────────────────────────────────────
   # One rule per blind spot that hid in 2026-09 (see the exporters block in
@@ -289,6 +294,21 @@ groups:
         annotations:
           summary: "{{ $labels.container_name }} pinned at its CPU limit"
           description: "{{ $labels.container_name }} has used more than 90% of its cgroup CPU quota for 30 minutes. `docker stats {{ $labels.container_name }}` shows the live number; the limits are in docker-compose.yml deploy.resources."
+
+      - alert: QdrantWriteStorm
+        # 2026-12-14: qdrant wrote 137 GB in 2.5 h (up to 71 GB/h) while the
+        # projects collection grew by ~1.4k points an hour. Every branch-tag
+        # change copies the point (Qdrant copy-on-write) and each burst of
+        # copies is re-indexed and merged into GB-sized segments. Nothing
+        # showed it: per-container disk I/O was not scraped.
+        expr: wqm:container_disk_write_bytes:rate5m{container_name="wqm-qdrant"} > 5e6
+        for: 30m
+        labels:
+          severity: warning
+          component: infra
+        annotations:
+          summary: "wqm-qdrant writing more than 18 GB/h"
+          description: "wqm-qdrant has written more than 5 MB/s for 30 minutes. Outside a full reindex this is branch payload churn: worktree branches tagged in bulk (`branch bulk: tagged` in the memexd log) or the dead-branch prune (memexd_branch_prune_*), each copy followed by merges (collection_running_optimizations). See the WQM — Qdrant dashboard, Disk writes per hour."
 
       - alert: ContainerNearMemoryLimit
         expr: |

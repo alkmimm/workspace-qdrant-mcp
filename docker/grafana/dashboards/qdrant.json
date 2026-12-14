@@ -341,7 +341,7 @@
       "title": "Running Optimisations",
       "description": "Currently running optimisation tasks per collection.",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 46 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 46 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": { "unit": "short", "custom": { "lineWidth": 2, "fillOpacity": 6, "showPoints": "never", "spanNulls": true }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 5 }] } },
@@ -353,11 +353,59 @@
       ]
     },
     {
+      "id": 26,
+      "title": "Disk writes per hour (qdrant, memexd)",
+      "description": "Bytes written to disk per hour by each container (cAdvisor diskIO, 5 m rate). Every change to a point's `branch` payload copies the point in Qdrant (copy-on-write) and the optimizer re-indexes and merges after it: on 2026-12-14 qdrant wrote 45-71 GB/h while the projects collection grew by about 1.4k points an hour. Compare with Running Optimisations and the branch prune backlog.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 46 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "lineWidth": 2, "fillOpacity": 6, "showPoints": "never", "spanNulls": true }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 18000000000 }] } },
+        "overrides": []
+      },
+      "options": { "tooltip": { "mode": "multi", "sort": "desc" }, "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "wqm:container_disk_write_bytes:rate5m{container_name=~\"wqm-qdrant|wqm-memexd\"} * 3600", "legendFormat": "{{container_name}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Branch prune backlog (rows deferred to the next cycle)",
+      "description": "Tracked rows whose dead-branch delete the per-cycle cap (WQM_BRANCH_PRUNE_COVERED_CAP, in rows) left for a later cycle, per tenant. A backlog that only grows means branches die faster than the prune drains them.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "lineWidth": 2, "fillOpacity": 6, "showPoints": "never", "spanNulls": true }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } },
+        "overrides": []
+      },
+      "options": { "tooltip": { "mode": "multi", "sort": "desc" }, "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last", "max"] } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "memexd_branch_prune_deferred_rows", "legendFormat": "{{tenant_id}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "Branch prune: dead tags per enqueued row",
+      "description": "Dead-branch tags stripped per prune delete in the last cycle (enqueued_tags / enqueued_rows). Each row costs one Qdrant write whatever this number is; before row-level pruning each tag was its own write.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "lineWidth": 2, "fillOpacity": 6, "showPoints": "never", "spanNulls": true }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } },
+        "overrides": []
+      },
+      "options": { "tooltip": { "mode": "multi", "sort": "desc" }, "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last", "max"] } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "memexd_branch_prune_enqueued_tags / (memexd_branch_prune_enqueued_rows > 0)", "legendFormat": "{{tenant_id}}", "refId": "A" }
+      ]
+    },
+    {
       "id": 13,
       "title": "Collection Inventory",
       "description": "Per-collection points, dense vectors, running optimisations and indexed-only excluded points.",
       "type": "table",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 54 },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 62 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
@@ -391,7 +439,7 @@
       "title": "Collection Catalog",
       "description": "Canonical Qdrant collection names and the registry sources used for project/branch/worktree observability.",
       "type": "text",
-      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 62 },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 70 },
       "options": { "mode": "markdown", "content": "## Qdrant collection catalog\n\n| Collection | Purpose | Notes |\n|---|---|---|\n| `projects` | Project-scoped documents and search corpus. | Main knowledge base. **Layer 2**: one physical point per (path, content); the branches holding it live in the point's `branch` array payload. |\n| `libraries` | Reference docs and shared libraries. | Useful for docs and reusable references. |\n| `rules` | Behavioral rules and policy snippets. | Used by the MCP rule layer. |\n| `scratchpad` | Temporary notes and scratch content. | Short-lived working memory. |\n| `images` | Image embeddings and image search payloads. | Supports image lookups. |\n\n> Projects, branches and worktrees are tracked in `watch_folders` + `.wqm-fork/indexed-projects.json`, not as Qdrant collections.\n> The Storage-efficiency row above contrasts **physical points** (shared across branches) with **logical file×branch entries** — the gap is what Layer 2 no longer duplicates.\n" },
       "transparent": false
     }
