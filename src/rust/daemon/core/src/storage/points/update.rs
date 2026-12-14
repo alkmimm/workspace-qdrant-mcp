@@ -320,19 +320,20 @@ impl StorageClient {
             .await
     }
 
-    /// Remove `branch` from the shared `branch` array of every point under
-    /// `base_point`. Returns the number of branches REMAINING (0 ⇒ the points
-    /// are orphaned and the caller should delete them). No-op if absent.
-    pub async fn remove_branch_from_base_point(
+    /// Remove `branches` from the shared `branch` array of every point under
+    /// `base_point`, in ONE write (each `set_payload` copies the points out of
+    /// an indexed segment). Returns the number of branches REMAINING (0 ⇒ the
+    /// points are orphaned and the caller should delete them). No-op if absent.
+    pub async fn remove_branches_from_base_point(
         &self,
         collection_name: &str,
         base_point: &str,
-        branch: &str,
+        branches: &[String],
     ) -> Result<usize, StorageError> {
         use qdrant_client::qdrant::{Condition, Filter};
         let mut set = self.read_branch_set(collection_name, base_point).await?;
         let before = set.len();
-        set.retain(|b| b != branch);
+        set.retain(|b| !branches.contains(b));
         if set.len() != before {
             let filter = Filter::must([Condition::matches("base_point", base_point.to_string())]);
             let mut payload = std::collections::HashMap::new();

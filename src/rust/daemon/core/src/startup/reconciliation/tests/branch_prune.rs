@@ -12,13 +12,12 @@ use tempfile::TempDir;
 
 use crate::queue_operations::QueueManager;
 
-use super::super::branch_prune::{
-    covered_by_other_live_generation, prune_orphaned_branches, CoveredBudget,
-};
+use super::super::branch_prune::{prune_orphaned_branches, CoveredBudget};
+use super::super::branch_prune_enqueue::covered_by_other_live_generation;
 use super::{create_test_pool, setup_schema};
 
 /// Initialise a git repo with one commit, then create the named local branches.
-fn init_repo(dir: &Path, extra_branches: &[&str]) {
+pub(super) fn init_repo(dir: &Path, extra_branches: &[&str]) {
     let repo = Repository::init(dir).expect("git init");
     let sig = Signature::now("Test", "test@example.com").unwrap();
     let tree_id = {
@@ -35,7 +34,12 @@ fn init_repo(dir: &Path, extra_branches: &[&str]) {
     }
 }
 
-async fn insert_watch_folder(pool: &sqlx::SqlitePool, watch_id: &str, tenant: &str, path: &str) {
+pub(super) async fn insert_watch_folder(
+    pool: &sqlx::SqlitePool,
+    watch_id: &str,
+    tenant: &str,
+    path: &str,
+) {
     sqlx::query(
         "INSERT INTO watch_folders (watch_id, path, collection, tenant_id, created_at, updated_at) \
          VALUES (?1, ?2, 'projects', ?3, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",

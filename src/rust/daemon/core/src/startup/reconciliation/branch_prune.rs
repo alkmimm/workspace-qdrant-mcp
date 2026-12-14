@@ -73,18 +73,20 @@
 //! present-but-mislabeled file, left for reconciliation to re-tag.
 //! See `docs/specs/21-cross-branch-dedup.md` §C.
 
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeSet, HashMap, HashSet};
 
 use futures::TryStreamExt;
 
 use sqlx::SqlitePool;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
+use super::branch_prune_enqueue::enqueue_row_deletes;
 use super::branch_prune_policy::{elect_primary, trusted_live_branches};
 use super::branch_prune_queue::purge_dead_branch_work;
+use crate::monitoring::branch_prune_metrics::{publish_branch_prune, BranchPruneSample};
 use crate::queue_operations::QueueManager;
-use crate::unified_queue_schema::{FilePayload, ItemType, QueueOperation};
-use wqm_common::paths::RelativePath;
+
+pub(crate) use super::branch_prune_enqueue::{build_prune_delete_payload, CoveredBudget};
 
 /// The `reason` token carried in the `metadata` of every `file|delete` enqueued
 /// by branch pruning. The file-delete processor matches this exact value.
@@ -120,8 +122,13 @@ pub(crate) const BRANCH_PRUNE_COVERED_DELETE_METADATA: &str =
 pub struct BranchPruneStats {
     /// Number of orphaned branches for which deletes were enqueued.
     pub branches_pruned: u64,
-    /// Number of `file|delete` items enqueued across all pruned branches.
+    /// Number of `file|delete` items enqueued — one per tracked row, however
+    /// many dead branches that row carries.
     pub files_enqueued: u64,
+    /// Dead-branch tags those items strip (`>= files_enqueued`): the work the
+    /// per-row coalescing saves is `tags_enqueued - files_enqueued` Qdrant
+    /// writes.
+    pub tags_enqueued: u64,
     /// Of `files_enqueued`, how many are stale Layer-2 generations whose path is
     /// still served by another generation carrying a live branch (issue #224
     /// stage 3). These are the deletes the on-disk preserve guard has been
@@ -141,84 +148,6 @@ impl BranchPruneStats {
     pub fn has_changes(&self) -> bool {
         self.branches_pruned > 0 || self.files_enqueued > 0 || self.queue_items_purged > 0
     }
-}
-
-/// Per-run ceiling on COVERED deletes (issue #224 stage 3).
-///
-/// Bounds the blast radius of one prune cycle: if the coverage computation is
-/// ever wrong, at most this many stale generations can go before a human sees
-/// the counts. Covered candidates beyond the cap are simply not enqueued — the
-/// prune repeats on an interval (see `branch_prune_policy::prune_interval`), so
-/// they are picked up by the next cycle.
-/// Uncovered deletes and multi-tag shrinks are untouched (pre-existing
-/// behaviour, not deletion-capable).
-///
-/// `WQM_BRANCH_PRUNE_COVERED_CAP`: a number (`0` = unlimited); default 500.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CoveredBudget {
-    /// Remaining covered enqueues this run; `None` = unlimited.
-    remaining: Option<u64>,
-    /// Covered candidates skipped because the cap was reached.
-    deferred: u64,
-}
-
-impl CoveredBudget {
-    /// Build from the env knob. Unparsable → the default cap (never unlimited:
-    /// a typo must not lift the ceiling).
-    pub(crate) fn from_env() -> Self {
-        const DEFAULT_CAP: u64 = 500;
-        let cap = std::env::var("WQM_BRANCH_PRUNE_COVERED_CAP")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(DEFAULT_CAP);
-        Self::with_cap(cap)
-    }
-
-    /// `cap == 0` means unlimited.
-    pub(crate) fn with_cap(cap: u64) -> Self {
-        Self {
-            remaining: (cap > 0).then_some(cap),
-            deferred: 0,
-        }
-    }
-
-    /// Claim one covered enqueue. `false` → the cap is exhausted; the caller
-    /// must skip this candidate (counted as deferred).
-    pub(crate) fn take(&mut self) -> bool {
-        match self.remaining.as_mut() {
-            None => true, // unlimited
-            Some(0) => {
-                self.deferred += 1;
-                false
-            }
-            Some(n) => {
-                *n -= 1;
-                true
-            }
-        }
-    }
-
-    /// Covered candidates skipped because the cap was reached this run.
-    pub(crate) fn deferred(&self) -> u64 {
-        self.deferred
-    }
-}
-
-/// Does another generation of this path carry a live branch?
-///
-/// `live_generations` are the `file_id`s whose branch set intersects the repo's
-/// live branches, for the path being pruned; `this_file_id` is the generation
-/// the delete targets. Pure — the whole stage-3 decision in one predicate.
-///
-/// `true`  → the on-disk file stays indexed via that other generation, so this
-///           stale one can go.
-/// `false` → nothing else serves the path: preserving is correct (the
-///           mislabeled-corpus case guards 1-4 exist for).
-pub(crate) fn covered_by_other_live_generation(
-    live_generations: Option<&Vec<i64>>,
-    this_file_id: i64,
-) -> bool {
-    live_generations.is_some_and(|gens| gens.iter().any(|&f| f != this_file_id))
 }
 
 /// Prune orphaned-branch documents for all active projects.
@@ -243,7 +172,9 @@ pub async fn prune_orphaned_branches(
     let mut budget = CoveredBudget::from_env();
 
     let mut totals = BranchPruneStats::default();
+    let mut samples = Vec::with_capacity(rows.len());
     for (watch_id, tenant_id, project_root) in &rows {
+        let deferred_before = budget.deferred();
         match prune_project_branches(
             pool,
             queue_manager,
@@ -257,22 +188,31 @@ pub async fn prune_orphaned_branches(
             Ok(stats) => {
                 totals.branches_pruned += stats.branches_pruned;
                 totals.files_enqueued += stats.files_enqueued;
+                totals.tags_enqueued += stats.tags_enqueued;
                 totals.files_covered += stats.files_covered;
                 totals.queue_items_purged += stats.queue_items_purged;
+                samples.push(BranchPruneSample {
+                    tenant_id: tenant_id.clone(),
+                    enqueued_rows: stats.files_enqueued,
+                    enqueued_tags: stats.tags_enqueued,
+                    deferred_rows: budget.deferred() - deferred_before,
+                });
             }
             Err(e) => warn!("[branch_prune] reconciliation failed for {tenant_id}: {e}"),
         }
     }
     totals.files_deferred = budget.deferred();
+    publish_branch_prune(&samples);
 
     if totals.has_changes() {
         info!(
-            "[branch_prune] Pruned {} orphaned branch(es), enqueued {} file delete(s), \
-             dropped {} pending indexing item(s) of dead branches \
+            "[branch_prune] Pruned {} orphaned branch(es), enqueued {} file delete(s) \
+             carrying {} branch tag(s), dropped {} pending indexing item(s) of dead branches \
              ({} covered by a live generation — stage 3 candidates, policy={}, capped={}, \
              deferred_to_next_cycle={})",
             totals.branches_pruned,
             totals.files_enqueued,
+            totals.tags_enqueued,
             totals.queue_items_purged,
             totals.files_covered,
             std::env::var("WQM_BRANCH_PRUNE_COVERED_DELETE").unwrap_or_else(|_| "dry".into()),
@@ -337,6 +277,10 @@ async fn prune_project_branches(
         Err(e) => warn!("[branch_prune] {tenant_id} — queue purge failed (prune continues): {e}"),
     }
 
+    // Every dead branch that passes the guards. Its tags are stripped ROW by
+    // row (see `branch_prune_enqueue`): one delete per row carries all of the
+    // row's dead branches, so the row's Qdrant points are written once.
+    let mut prunable = BTreeSet::new();
     for (branch, _count) in &counts {
         if live.contains(branch) {
             continue; // still a real git branch
@@ -358,28 +302,39 @@ async fn prune_project_branches(
             );
             continue;
         }
+        prunable.insert(branch.clone());
+    }
+    if prunable.is_empty() {
+        return Ok(stats);
+    }
 
-        let enqueued = enqueue_branch_deletes(
-            pool,
-            queue_manager,
-            watch_id,
-            tenant_id,
-            branch.as_str(),
-            &live_generations,
-            budget,
-        )
-        .await?;
-        if enqueued.total > 0 {
-            info!(
-                "[branch_prune] {tenant_id} — branch '{branch}' no longer in git; \
-                 enqueued {} file delete(s) ({} covered by a live generation)",
-                enqueued.total, enqueued.covered
-            );
-            stats.branches_pruned += 1;
-            stats.files_enqueued += enqueued.total;
-            stats.files_covered += enqueued.covered;
+    let enqueued = enqueue_row_deletes(
+        pool,
+        queue_manager,
+        watch_id,
+        tenant_id,
+        &prunable,
+        &live_generations,
+        budget,
+    )
+    .await?;
+    if enqueued.total > 0 {
+        info!(
+            "[branch_prune] {tenant_id} — {} branch(es) no longer in git; enqueued {} row \
+             delete(s) carrying {} tag(s) ({} covered by a live generation)",
+            enqueued.per_branch.len(),
+            enqueued.total,
+            enqueued.tags,
+            enqueued.covered
+        );
+        for (branch, rows) in &enqueued.per_branch {
+            debug!("[branch_prune] {tenant_id} — '{branch}' stripped from {rows} row(s)");
         }
     }
+    stats.branches_pruned = enqueued.per_branch.len() as u64;
+    stats.files_enqueued = enqueued.total;
+    stats.files_covered = enqueued.covered;
+    stats.tags_enqueued = enqueued.tags;
     Ok(stats)
 }
 
@@ -454,131 +409,6 @@ async fn branch_inventory(
         counts,
         live_generations,
     })
-}
-
-/// Enqueue tally for one pruned branch.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct EnqueueTally {
-    /// All `file|delete` items enqueued for the branch.
-    total: u64,
-    /// Of those, the ones stamped `covered_by_live_generation` (stage 3).
-    covered: u64,
-}
-
-/// Enqueue a `file|delete` for every tracked file on `branch`.
-///
-/// Mirrors the branch-switch / folder-delete enqueue path: `ItemType::File` +
-/// `QueueOperation::Delete` with the branch set, so the unified queue processor
-/// performs the branch-safe, reference-counted purge of Qdrant points,
-/// `tracked_files`, FTS5 entries, graph edges, and keyword extractions.
-async fn enqueue_branch_deletes(
-    pool: &SqlitePool,
-    queue_manager: &std::sync::Arc<QueueManager>,
-    watch_id: &str,
-    tenant_id: &str,
-    branch: &str,
-    live_generations: &HashMap<String, Vec<i64>>,
-    budget: &mut CoveredBudget,
-) -> Result<EnqueueTally, String> {
-    let files: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT file_id, relative_path FROM tracked_files \
-         WHERE watch_folder_id = ?1 \
-           AND EXISTS (SELECT 1 FROM json_each(branches) WHERE value = ?2)",
-    )
-    .bind(watch_id)
-    .bind(branch)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("query branch files: {e}"))?;
-
-    let mut tally = EnqueueTally::default();
-    for (file_id, rel) in files {
-        let rel_path = match RelativePath::from_user_input(&rel) {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[branch_prune] invalid relative_path {rel:?}: {e}");
-                continue;
-            }
-        };
-        let payload_json = build_prune_delete_payload(&rel_path, branch)?;
-
-        // Stage 3: tell the delete side whether another generation on a live
-        // branch still serves this path. Only that fact distinguishes a stale
-        // Layer-2 generation from the mislabeled corpus the preserve guard
-        // protects. The `branches`-set arithmetic itself stays on the delete
-        // side (it re-reads the row under its own transaction).
-        let covered = covered_by_other_live_generation(live_generations.get(&rel), file_id);
-        // Per-run ceiling on the deletion-capable class only: skip (defer to the
-        // next cycle) rather than enqueue once the cap is spent. Uncovered
-        // deletes keep flowing — they are no-ops under the preserve guard.
-        if covered && !budget.take() {
-            continue;
-        }
-        let metadata = if covered {
-            BRANCH_PRUNE_COVERED_DELETE_METADATA
-        } else {
-            BRANCH_PRUNE_DELETE_METADATA
-        };
-
-        match queue_manager
-            .enqueue_unified(
-                ItemType::File,
-                QueueOperation::Delete,
-                tenant_id,
-                "projects",
-                &payload_json,
-                Some(branch),
-                Some(metadata),
-            )
-            .await
-        {
-            Ok(_) => {
-                tally.total += 1;
-                if covered {
-                    tally.covered += 1;
-                }
-            }
-            Err(e) => warn!("[branch_prune] enqueue delete failed for {rel}: {e}"),
-        }
-    }
-    Ok(tally)
-}
-
-/// `FilePayload` JSON for one pruned file, with the pruned branch carried IN
-/// the payload.
-///
-/// The idempotency key hashes `item_type|op|tenant|collection|payload_json`
-/// but NOT the item's `branch` column, so without this field the same-path
-/// deletes this module enqueues for DIFFERENT dead branches in one run all
-/// collide on one key and `INSERT OR IGNORE` swallows every insert after the
-/// first — mass dead-branch cleanup advanced one branch per path per startup
-/// (observed live 2026-07-16: a boot logged "enqueued 17,033" while only ~2k
-/// rows actually entered the queue). Extra payload fields are the established
-/// convention here (`ignore_enqueue::build_payload` ships `reason` the same
-/// way); `FilePayload`'s serde ignores unknown fields, and the delete
-/// executor keeps reading the item's `branch` COLUMN — this field exists only
-/// to differentiate the key, never as a second source of truth.
-pub(crate) fn build_prune_delete_payload(
-    rel_path: &RelativePath,
-    branch: &str,
-) -> Result<String, String> {
-    let payload = FilePayload {
-        file_path: rel_path.clone(),
-        file_type: None,
-        file_hash: None,
-        size_bytes: None,
-        old_path: None,
-    };
-    let mut value =
-        serde_json::to_value(&payload).map_err(|e| format!("serialize FilePayload: {e}"))?;
-    value
-        .as_object_mut()
-        .ok_or_else(|| "FilePayload did not serialize to a JSON object".to_string())?
-        .insert(
-            "pruned_branch".to_string(),
-            serde_json::Value::String(branch.to_string()),
-        );
-    serde_json::to_string(&value).map_err(|e| format!("serialize payload value: {e}"))
 }
 
 #[cfg(test)]

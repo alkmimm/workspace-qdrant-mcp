@@ -35,7 +35,8 @@ pub use operations::{
     delete_tracked_file, get_chunk_point_ids, get_tracked_file_paths, get_tracked_files_by_prefix,
     get_tracked_files_with_hashes, insert_qdrant_chunks, insert_tracked_file, is_incremental,
     lookup_tracked_file, lookup_tracked_files_holding_branch, lookup_watch_folder,
-    other_generation_exists, remove_branch_from_tracked_file, set_incremental, update_tracked_file,
+    other_generation_exists, remove_branches_from_tracked_file, set_incremental,
+    update_tracked_file,
 };
 
 // Re-export the mtime fast path (stat-not-read proof that a file is unchanged)

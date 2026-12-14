@@ -380,16 +380,16 @@ pub async fn delete_tracked_file(pool: &SqlitePool, file_id: i64) -> Result<(), 
     Ok(())
 }
 
-/// Remove `branch` from a content-row's `branches` set (Layer 2 stage 2).
+/// Remove `branches` from a content-row's `branches` set (Layer 2 stage 2).
 ///
 /// If the set becomes empty the content is no longer held by any branch in this
 /// watch folder, so the row is deleted (CASCADE drops its `qdrant_chunks`);
 /// otherwise the set is updated in place. Returns the number of branches
 /// REMAINING (0 ⇒ the row was deleted).
-pub async fn remove_branch_from_tracked_file(
+pub async fn remove_branches_from_tracked_file(
     pool: &SqlitePool,
     file_id: i64,
-    branch: &str,
+    branches: &[String],
 ) -> Result<usize, sqlx::Error> {
     let current: Option<String> =
         sqlx::query_scalar("SELECT branches FROM tracked_files WHERE file_id = ?1")
@@ -397,7 +397,7 @@ pub async fn remove_branch_from_tracked_file(
             .fetch_optional(pool)
             .await?;
     let mut set = parse_branches(current);
-    set.retain(|b| b.as_str() != branch);
+    set.retain(|b| !branches.contains(b));
 
     if set.is_empty() {
         sqlx::query("DELETE FROM tracked_files WHERE file_id = ?1")

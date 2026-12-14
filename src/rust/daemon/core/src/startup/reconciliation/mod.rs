@@ -297,6 +297,7 @@ pub async fn validate_watch_folders(pool: &SqlitePool) -> Result<WatchValidation
 }
 
 pub mod branch_prune;
+pub(crate) mod branch_prune_enqueue;
 pub mod branch_prune_policy;
 pub(crate) mod branch_prune_queue;
 pub(crate) mod eligible_walk;
@@ -401,6 +402,7 @@ pub async fn reconcile_all_ignore_rules(
 #[cfg(test)]
 mod tests {
     mod branch_prune;
+    mod branch_prune_rows;
     mod clean_stale_state;
     mod missing_files;
     mod validate_watch_folders;

@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn projects_indexes_cover_production_filter_fields() {
         // tenant_id/file_path: storage/points/delete.rs::delete_points_by_filter.
-        // base_point: storage/points/update.rs::remove_branch_from_base_point
+        // base_point: storage/points/update.rs::remove_branches_from_base_point
         // (read_branch_set + set_payload_by_filter) — the Layer-2 branch-drop path,
         // which without this index full-scanned the collection at ~10s per op.
         let required = ["tenant_id", "file_path", "base_point"];
@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn libraries_indexes_cover_production_filter_fields() {
         // Libraries collection uses the same delete_points_by_filter +
-        // remove_branch_from_base_point paths.
+        // remove_branches_from_base_point paths.
         let required = ["tenant_id", "file_path", "base_point"];
         for field in required {
             assert!(
