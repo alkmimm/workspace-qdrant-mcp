@@ -98,8 +98,8 @@ describe('the trunk as the index holds it', () => {
     ]);
     const overlap = getTrunkOverlapByBranch(db, 'wf', 'develop');
     // feat holds its own page.tsx and the shared util.ts: both trunk paths.
-    expect(overlap.get('feat')).toBe(2);
-    expect(overlap.get('develop')).toBe(2);
-    expect(getTrunkOverlapByBranch(null, 'wf', 'develop').size).toBe(0);
+    expect(overlap?.get('feat')).toBe(2);
+    expect(overlap?.get('develop')).toBe(2);
+    expect(getTrunkOverlapByBranch(null, 'wf', 'develop')).toBeNull();
   });
 });

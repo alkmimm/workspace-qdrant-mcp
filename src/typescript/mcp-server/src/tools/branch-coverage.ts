@@ -213,6 +213,8 @@ export async function probeBranchCoverage(
   const trunk = getDefaultBranch(root);
   // The trunk as the index holds it (`branch_tips.indexed_tip`), else its ref.
   const indexedTip = trunk ? stateManager.getIndexedBranchTip(watchFolderId, trunk) : null;
+  // Without the overlap nothing inherited can be counted: plain ratios, as before.
+  const overlap = trunk ? stateManager.getTrunkOverlapByBranch(watchFolderId, trunk) : null;
   return computeBranchCoverage({
     counts,
     trunk,
@@ -221,11 +223,11 @@ export async function probeBranchCoverage(
       tipFiles: (branch) => countFilesAtBranchTip(root, branch),
       changedVsTrunk: (t, branch) => getPathsChangedBetween(root, t, branch, indexedTip),
     },
-    ...(trunk
+    ...(trunk && overlap
       ? {
           inheritance: {
             trunkPaths: stateManager.getTrackedPathsOnBranch(watchFolderId, trunk),
-            overlap: stateManager.getTrunkOverlapByBranch(watchFolderId, trunk),
+            overlap,
             heldOf: (branch, paths) =>
               stateManager.getPathsTrackedOnBranch(watchFolderId, branch, paths),
           },

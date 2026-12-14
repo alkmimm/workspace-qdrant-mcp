@@ -411,7 +411,7 @@ export class SqliteStateManager {
   }
 
   /** Per branch, the distinct paths it shares with `trunk` (best-effort). */
-  getTrunkOverlapByBranch(watchFolderId: string, trunk: string): Map<string, number> {
+  getTrunkOverlapByBranch(watchFolderId: string, trunk: string): Map<string, number> | null {
     return trackedFilesQueries.getTrunkOverlapByBranch(this.db, watchFolderId, trunk);
   }
 

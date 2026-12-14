@@ -137,15 +137,17 @@ export function getTrackedPathsOnBranch(
 /**
  * Per branch, how many distinct paths it holds that `trunk` holds too (any
  * generation of each). A coverage report counts what a branch inherits from
- * the trunk with it, without listing every branch's paths. Best-effort.
+ * the trunk with it, without listing every branch's paths. `null` when the
+ * index cannot say: an empty map would read as "no branch holds any trunk
+ * path" and count every trunk path as inherited.
  */
 export function getTrunkOverlapByBranch(
   db: DatabaseType | null,
   watchFolderId: string,
   trunk: string
-): Map<string, number> {
+): Map<string, number> | null {
   const out = new Map<string, number>();
-  if (!db) return out;
+  if (!db) return null;
   try {
     const rows = db
       .prepare(
@@ -163,7 +165,7 @@ export function getTrunkOverlapByBranch(
       .all(watchFolderId, trunk, watchFolderId) as Array<{ branch: string; shared: number }>;
     for (const row of rows) out.set(row.branch, row.shared);
   } catch {
-    out.clear();
+    return null;
   }
   return out;
 }
