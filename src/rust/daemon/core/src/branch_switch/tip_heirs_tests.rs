@@ -11,7 +11,7 @@ use super::super::tests::{
     create_test_pool, insert_tracked_file, insert_watch_folder, setup_tables,
 };
 use super::super::BranchTipFollower;
-use super::heir_candidates;
+use super::{heir_candidates, refresh_pending_heirs, Heirs};
 
 #[test]
 fn candidates_are_the_served_branches_git_still_has_but_the_trunk() {
@@ -97,4 +97,71 @@ async fn a_trunk_move_names_the_branches_that_inherit_what_it_leaves() {
         meta["reason"], "branch_prune",
         "still the prune's per-branch delete"
     );
+}
+
+/// An untag carries no tip: a later move's untag of the same path is the same
+/// queue item, which kept the first plan's heirs. A branch that began to read
+/// the path in between was never handed it. The pending item takes the heirs
+/// named now; one already running is left alone.
+#[tokio::test]
+async fn an_untag_already_pending_takes_the_heirs_named_now() {
+    let pool = create_test_pool().await;
+    setup_tables(&pool).await;
+    let qm = QueueManager::new(pool.clone());
+    let first = Heirs {
+        hash: h("g"),
+        branches: vec!["wt-a".to_string()],
+    };
+    let mut metadata: serde_json::Value = serde_json::from_str(
+        crate::startup::reconciliation::branch_prune::BRANCH_PRUNE_DELETE_METADATA,
+    )
+    .unwrap();
+    metadata["inherit"] = first.to_json();
+    let payload = crate::startup::reconciliation::branch_prune::build_prune_delete_payload(
+        &wqm_common::paths::RelativePath::from_user_input("gone.rs").unwrap(),
+        "main",
+    )
+    .unwrap();
+    let (queue_id, new) = qm
+        .enqueue_unified(
+            crate::unified_queue_schema::ItemType::File,
+            crate::unified_queue_schema::QueueOperation::Delete,
+            "t1",
+            "projects",
+            &payload,
+            Some("main"),
+            Some(metadata.to_string().as_str()),
+        )
+        .await
+        .unwrap();
+    assert!(new);
+    let meta = |pool: sqlx::SqlitePool, id: String| async move {
+        let m: String = sqlx::query_scalar("SELECT metadata FROM unified_queue WHERE queue_id = ?1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&m).unwrap()
+    };
+
+    let now = Heirs {
+        hash: h("g"),
+        branches: vec!["wt-a".to_string(), "wt-c".to_string()],
+    };
+    assert!(refresh_pending_heirs(&pool, &queue_id, &now).await.unwrap());
+    let m = meta(pool.clone(), queue_id.clone()).await;
+    assert_eq!(m["inherit"], now.to_json());
+    assert_eq!(m["reason"], "branch_prune", "the rest of the item is kept");
+
+    sqlx::query("UPDATE unified_queue SET status = 'in_progress' WHERE queue_id = ?1")
+        .bind(&queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let later = Heirs {
+        hash: h("g"),
+        branches: vec!["wt-d".to_string()],
+    };
+    assert!(!refresh_pending_heirs(&pool, &queue_id, &later).await.unwrap());
+    assert_eq!(meta(pool, queue_id).await["inherit"], now.to_json());
 }

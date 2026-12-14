@@ -18,7 +18,7 @@ use crate::unified_queue_schema::{FilePayload, ItemType, QueueOperation};
 
 use super::branch_tips::TipPlan;
 use super::db;
-use super::tip_heirs::Heirs;
+use super::tip_heirs::{refresh_pending_heirs, Heirs};
 use super::tip_stage::stage_file;
 use super::worktree_eligibility::{main_eligibility_gate, worktree_path_eligible};
 
@@ -174,11 +174,12 @@ async fn enqueue_untag(
         BRANCH_PRUNE_DELETE_METADATA
     })
     .map_err(|e| e.to_string())?;
-    if let Some(heirs) = t.heirs.get(rel) {
+    let heirs = t.heirs.get(rel);
+    if let Some(heirs) = heirs {
         metadata[INHERIT] = heirs.to_json();
     }
     let metadata = metadata.to_string();
-    queue_manager
+    let (queue_id, new) = queue_manager
         .enqueue_unified(
             ItemType::File,
             QueueOperation::Delete,
@@ -189,6 +190,13 @@ async fn enqueue_untag(
             Some(metadata.as_str()),
         )
         .await
-        .map(|(_, new)| new)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // The same untag still pending from an earlier move: it hands the path to
+    // the heirs named now (`tip_heirs::refresh_pending_heirs`).
+    if let (false, Some(heirs)) = (new, heirs) {
+        refresh_pending_heirs(pool, &queue_id, heirs)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(new)
 }

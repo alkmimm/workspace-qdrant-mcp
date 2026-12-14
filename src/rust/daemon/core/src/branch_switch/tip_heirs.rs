@@ -170,6 +170,28 @@ async fn holders_of(
     Ok(out)
 }
 
+/// Name `heirs` on a PENDING item: an untag's payload carries no tip, so a
+/// later move's untag of the same path is the same queue item, and the queue
+/// keeps the first plan's metadata. The later plan's heirs are computed against
+/// the newer state and include every earlier heir still valid; the processor
+/// revalidates them anyway. Returns whether the item was pending.
+pub(super) async fn refresh_pending_heirs(
+    pool: &SqlitePool,
+    queue_id: &str,
+    heirs: &Heirs,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE unified_queue
+            SET metadata = json_set(COALESCE(metadata, '{}'), '$.inherit', json(?1))
+          WHERE queue_id = ?2 AND status = 'pending'",
+    )
+    .bind(heirs.to_json().to_string())
+    .bind(queue_id)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 /// The branches a trunk move may hand generations to: every branch the index
 /// serves (tagged or checked out) that git still has, except the trunk.
 pub(super) fn heir_candidates(

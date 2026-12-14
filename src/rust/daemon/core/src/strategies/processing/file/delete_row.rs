@@ -189,30 +189,16 @@ pub(super) async fn delete_tracked_file_tags(
         duration_ms: t0.elapsed().as_millis() as u64,
     });
 
-    // SQLite: remove the branches from the content-row's set (deletes the row
-    // when its set empties; CASCADE drops qdrant_chunks).
     let t0 = Instant::now();
-    let remaining =
-        tracked_files_schema::edit_tracked_file_branches(pool, existing.file_id, remove, &heirs)
-            .await;
+    let remaining = edit_row_tags(pool, existing, remove, &heirs, relative_path).await;
     timings.push(PhaseTiming {
         phase: "sqlite_cleanup",
         duration_ms: t0.elapsed().as_millis() as u64,
     });
-    let row_deleted = matches!(remaining, Ok(0));
-    if let Err(e) = &remaining {
-        warn!(
-            "SQLite branch-remove failed for {}: {}. Marked for reconciliation.",
-            relative_path, e
-        );
-        let _ = tracked_files_schema::mark_needs_reconcile(
-            pool,
-            existing.file_id,
-            &format!("branch_remove_failed: {}", e),
-        )
-        .await;
+    let Some(remaining) = remaining? else {
         return Ok(());
-    }
+    };
+    let row_deleted = remaining == 0;
 
     if row_deleted {
         // Content fully gone for this ROW — purge FTS5 (keyed by file_id, so it
@@ -285,6 +271,49 @@ pub(super) async fn delete_tracked_file_tags(
         heirs.join(",")
     );
     Ok(())
+}
+
+/// SQLite: take `remove` off the content-row's set and put `heirs` on (the
+/// row is deleted when its set empties; CASCADE drops qdrant_chunks). Returns
+/// the branches remaining. On failure the row is marked for reconciliation and
+/// the delete ends (`Ok(None)`), unless heirs were due: Qdrant already hands
+/// them the generation, while the authority would still name the trunk and no
+/// heir, and every read but Qdrant's would drop the path on them. That is an
+/// error, so the item is retried; the edit is idempotent (the heirs still hold
+/// no generation in SQLite and are revalidated).
+async fn edit_row_tags(
+    pool: &SqlitePool,
+    existing: &tracked_files_schema::TrackedFile,
+    remove: &[String],
+    heirs: &[String],
+    relative_path: &str,
+) -> UnifiedProcessorResult<Option<usize>> {
+    let result =
+        tracked_files_schema::edit_tracked_file_branches(pool, existing.file_id, remove, heirs)
+            .await;
+    let e = match result {
+        Ok(remaining) => return Ok(Some(remaining)),
+        Err(e) => e,
+    };
+    warn!(
+        "SQLite branch-remove failed for {}: {}. Marked for reconciliation.",
+        relative_path, e
+    );
+    let _ = tracked_files_schema::mark_needs_reconcile(
+        pool,
+        existing.file_id,
+        &format!("branch_remove_failed: {}", e),
+    )
+    .await;
+    if heirs.is_empty() {
+        return Ok(None);
+    }
+    Err(UnifiedProcessorError::Storage(format!(
+        "SQLite branch edit failed for {} after its Qdrant edit (heirs: {}): {}",
+        relative_path,
+        heirs.join(","),
+        e
+    )))
 }
 
 /// Delete Qdrant points for a tracked file.
