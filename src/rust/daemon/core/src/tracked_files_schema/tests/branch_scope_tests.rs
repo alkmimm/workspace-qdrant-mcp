@@ -97,3 +97,45 @@ async fn remove_branches_drops_the_whole_set_and_the_row_last() {
         .unwrap();
     assert_eq!(rows, 0, "the emptied row is deleted");
 }
+
+/// The trunk leaving a generation hands it to the branches that inherited it,
+/// in the same statement: the row never passes through "no tag" (which would
+/// delete it) and the heirs never pass through "untagged".
+#[tokio::test]
+async fn an_edit_takes_the_trunk_off_and_puts_the_heirs_on_in_one_write() {
+    let pool = create_test_pool().await;
+    setup_tables(&pool).await;
+    track(&pool, "src/a.rs", "main", "h-a").await;
+    let file_id: i64 = sqlx::query_scalar("SELECT file_id FROM tracked_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let branches = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = || async {
+        sqlx::query_scalar::<_, String>("SELECT branches FROM tracked_files WHERE file_id = ?1")
+            .bind(file_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    let left = edit_tracked_file_branches(
+        &pool,
+        file_id,
+        &branches(&["main"]),
+        &branches(&["wt-a", "wt-b", "wt-a"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        left, 2,
+        "the only tag left, the heirs arrived: the row stays"
+    );
+    assert_eq!(read().await, r#"["wt-a","wt-b"]"#);
+
+    let left = edit_tracked_file_branches(&pool, file_id, &[], &branches(&["wt-b"]))
+        .await
+        .unwrap();
+    assert_eq!(left, 2, "an heir already on the row is not added twice");
+    assert_eq!(read().await, r#"["wt-a","wt-b"]"#);
+}
