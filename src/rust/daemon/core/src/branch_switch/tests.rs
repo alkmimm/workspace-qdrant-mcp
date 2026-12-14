@@ -69,6 +69,10 @@ pub(super) async fn setup_tables(pool: &SqlitePool) {
     for idx in CREATE_UNIFIED_QUEUE_INDEXES_SQL {
         sqlx::query(idx).execute(pool).await.unwrap();
     }
+    sqlx::query(super::indexed_tip::CREATE_BRANCH_TIPS_SQL)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 pub(super) async fn insert_watch_folder(

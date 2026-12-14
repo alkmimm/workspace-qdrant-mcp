@@ -56,6 +56,8 @@ pub use checkout_lag::{main_checkout_lag, CheckoutLag};
 pub(crate) use checkouts::{canonicalize_host_path, is_leaf_worktree_root};
 pub use checkouts::{head_branch, BranchCheckouts, CheckoutPresence};
 pub(crate) use tips::root_prefix;
-pub use tips::{blob_at_branch_tip, default_branch, paths_changed_between};
+pub use tips::{
+    blob_at_branch_tip, default_branch, paths_changed_between, paths_changed_from_commit,
+};
 pub(crate) use trunk_tip::followed_trunk_in;
 pub use trunk_tip::{followed_trunk, is_followed_trunk, FollowedTrunk};

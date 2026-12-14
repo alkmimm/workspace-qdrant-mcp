@@ -1,7 +1,7 @@
 //! Applying a branch tip's plan: stage and re-ingest what moved, untag what
 //! left (see `branch_tips` for when and why).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use sqlx::SqlitePool;
@@ -18,8 +18,13 @@ use crate::unified_queue_schema::{FilePayload, ItemType, QueueOperation};
 
 use super::branch_tips::TipPlan;
 use super::db;
+use super::tip_heirs::Heirs;
 use super::tip_stage::stage_file;
 use super::worktree_eligibility::{main_eligibility_gate, worktree_path_eligible};
+
+/// The item metadata field naming a path's heirs
+/// (`strategies::processing::file::inherit`).
+const INHERIT: &str = "inherit";
 
 /// The branch a plan is applied to.
 pub(super) struct Target<'a> {
@@ -28,6 +33,9 @@ pub(super) struct Target<'a> {
     pub(super) root: &'a str,
     pub(super) branch: &'a str,
     pub(super) tip: &'a str,
+    /// Per path, the branches inheriting the generation this move leaves
+    /// (the trunk only; see `tip_heirs`).
+    pub(super) heirs: &'a HashMap<String, Heirs>,
 }
 
 /// What applying a plan did.
@@ -124,12 +132,15 @@ async fn enqueue_reingest(
     // `worktree_membership` keeps the item's branch (no restamp to the main
     // HEAD) and scopes the idempotency key to the branch; `git_stage` keeps the
     // language server out of bytes it cannot see.
-    let metadata = serde_json::json!({
+    let mut metadata = serde_json::json!({
         "worktree_membership": true,
         "read_root": dir.to_string_lossy(),
         "git_stage": true,
-    })
-    .to_string();
+    });
+    if let Some(heirs) = t.heirs.get(rel) {
+        metadata[INHERIT] = heirs.to_json();
+    }
+    let metadata = metadata.to_string();
     queue_manager
         .enqueue_unified(
             ItemType::File,
@@ -157,11 +168,16 @@ async fn enqueue_untag(
     let rel_path = RelativePath::from_user_input(rel).map_err(|e| e.to_string())?;
     let payload_json = build_prune_delete_payload(&rel_path, t.branch)?;
     let covered = db::path_served_without_branch(pool, t.watch_id, rel, t.branch, live).await?;
-    let metadata = if covered {
+    let mut metadata: serde_json::Value = serde_json::from_str(if covered {
         BRANCH_PRUNE_COVERED_DELETE_METADATA
     } else {
         BRANCH_PRUNE_DELETE_METADATA
-    };
+    })
+    .map_err(|e| e.to_string())?;
+    if let Some(heirs) = t.heirs.get(rel) {
+        metadata[INHERIT] = heirs.to_json();
+    }
+    let metadata = metadata.to_string();
     queue_manager
         .enqueue_unified(
             ItemType::File,
@@ -170,7 +186,7 @@ async fn enqueue_untag(
             COLLECTION_PROJECTS,
             &payload_json,
             Some(t.branch),
-            Some(metadata),
+            Some(metadata.as_str()),
         )
         .await
         .map(|(_, new)| new)
