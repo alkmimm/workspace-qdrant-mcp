@@ -525,8 +525,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
         startup::reconciliation::tests::missing_files \
         startup::reconciliation::tests::clean_stale_state \
         --test-threads=4 2>&1 | tee /tmp/branch-checkouts.log; \
-    grep -q "^test result: ok\. 54 passed" /tmp/branch-checkouts.log \
-    || { echo "GATE: expected exactly 54 branch-checkout deletion + followed-trunk + branch-changes-since-fork + checkout-lag tests to run and pass — \
+    grep -q "^test result: ok\. 55 passed" /tmp/branch-checkouts.log \
+    || { echo "GATE: expected exactly 55 branch-checkout deletion + followed-trunk + branch-changes-since-fork + checkout-lag tests to run and pass — \
 libtest exits 0 when a positional filter matches nothing, so a module rename would silently \
 un-gate the rule that keeps worktree-only files from being deleted. If you ADDED a test here, \
 bump this count."; exit 1; }
@@ -570,11 +570,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo test -p workspace-qdrant-core --lib -- branch_switch:: \
         strategies::processing::file::item_metadata \
         --test-threads=4 2>&1 | tee /tmp/branch-switch.log; \
-    grep -q "^test result: ok\. 45 passed" /tmp/branch-switch.log \
-    || { echo "GATE: expected exactly 45 branch_switch + item_metadata tests to run and pass — \
+    grep -q "^test result: ok\. 53 passed" /tmp/branch-switch.log \
+    || { echo "GATE: expected exactly 53 branch_switch + item_metadata tests to run and pass — \
 libtest exits 0 when a positional filter matches nothing, so a module rename would silently \
-un-gate the membership reconcile, worktree discovery and the branch tip follower. If you ADDED \
-a test here, bump this count."; exit 1; }
+un-gate the membership reconcile, worktree discovery, the branch tip follower and the \
+inherit-before-move planning (worktree inheritance, trunk heirs). If you ADDED a test here, \
+bump this count."; exit 1; }
 
 # Qdrant payload-index manifests run here, same rationale: hermetic (pure const
 # assertions, no Qdrant and no DB) and they guard a SILENT performance cliff —
@@ -1163,6 +1164,29 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 exits 0 when a positional filter matches nothing, so a module rename would silently un-gate \
 the preserve guard that decides whether a pruned branch's last generation leaves the index. \
 If you ADDED a test here, bump this count."; exit 1; }
+
+# Inherit-before-move (2026-12-14): a branch that leaves a generation hands it
+# to the branches reading it through the trunk fill-in, in the SAME Qdrant write
+# that takes its own tag off. Every tag edit copies the point (Qdrant 1.20
+# copy-on-write), so two writes were two copies, and between them a heir read
+# nothing. These pin who the heirs are (branches holding no generation of the
+# path, and never a generation other than the planned one) and the branch-array
+# edit that adds and removes tags in one set. Hermetic: pure planning plus
+# in-memory SQLite. NAMES via module path, exact count asserted.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    content-mtimes /build/target/.content-mtimes /build /assets /patterns && \
+    ORT_LIB_LOCATION=/opt/onnxruntime/lib \
+    cargo test -p workspace-qdrant-core --lib -- \
+        strategies::processing::file::inherit::tests \
+        storage::points::branch_array::tests \
+        --test-threads=4 2>&1 | tee /tmp/inherit.log; \
+    grep -q "^test result: ok\. 11 passed" /tmp/inherit.log \
+    || { echo "GATE: expected exactly 11 inherit + branch-array tests to run and pass — libtest \
+exits 0 when a positional filter matches nothing, so a module rename would silently un-gate \
+the heirs that inherit a generation when a branch leaves it. If you ADDED a test here, bump \
+this count."; exit 1; }
 
 # The branch prune itself: which dead branch is pruned, which is the protected
 # corpus (guard 3), and how often it runs. Its 7 integration tests ran in NO
