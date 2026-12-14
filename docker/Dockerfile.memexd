@@ -525,8 +525,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
         startup::reconciliation::tests::missing_files \
         startup::reconciliation::tests::clean_stale_state \
         --test-threads=4 2>&1 | tee /tmp/branch-checkouts.log; \
-    grep -q "^test result: ok\. 53 passed" /tmp/branch-checkouts.log \
-    || { echo "GATE: expected exactly 53 branch-checkout deletion + followed-trunk + branch-changes-since-fork + checkout-lag tests to run and pass — \
+    grep -q "^test result: ok\. 54 passed" /tmp/branch-checkouts.log \
+    || { echo "GATE: expected exactly 54 branch-checkout deletion + followed-trunk + branch-changes-since-fork + checkout-lag tests to run and pass — \
 libtest exits 0 when a positional filter matches nothing, so a module rename would silently \
 un-gate the rule that keeps worktree-only files from being deleted. If you ADDED a test here, \
 bump this count."; exit 1; }
@@ -1145,9 +1145,10 @@ count."; exit 1; }
 # a git-ignored file on a dead branch is never re-tagged, and until
 # 2026-09-20 its stale generation — DOC-V2's credentials.json with a 32-char
 # password — survived every prune. These 9 tests pin the delete module's pure
-# decisions (last-tag arithmetic, prune/ignore markers, covered policy, and
-# the preserve truth table + the dequeue ignore gate). NAMES via module path,
-# exact count asserted.
+# decisions (last-tag arithmetic — in `delete_row` since the row-level prune
+# of 2026-12-14 —, prune/ignore markers, covered policy, and the preserve
+# truth table + the dequeue ignore gate). NAMES via module path, exact count
+# asserted.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
@@ -1155,6 +1156,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     ORT_LIB_LOCATION=/opt/onnxruntime/lib \
     cargo test -p workspace-qdrant-core --lib -- \
         strategies::processing::file::delete::tests \
+        strategies::processing::file::delete_row::tests \
         --test-threads=4 2>&1 | tee /tmp/prune-delete.log; \
     grep -q "^test result: ok\. 9 passed" /tmp/prune-delete.log \
     || { echo "GATE: expected exactly 9 file-delete decision tests to run and pass — libtest \
@@ -1175,11 +1177,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo test -p workspace-qdrant-core --lib -- \
         startup::reconciliation::branch_prune \
         startup::reconciliation::tests::branch_prune:: \
+        startup::reconciliation::tests::branch_prune_rows:: \
         strategies::processing::file::branch_prune_batch::tests \
+        strategies::processing::file::prune_set::tests \
+        monitoring::branch_prune_metrics::tests \
         --test-threads=4 2>&1 | tee /tmp/branch-prune.log; \
-    grep -q "^test result: ok\. 22 passed" /tmp/branch-prune.log \
-    || { echo "GATE: expected exactly 22 branch-prune tests to run and pass (4 payload/count + \
-6 policy + 10 integration + 2 grouped prune) — libtest exits \
+    grep -q "^test result: ok\. 34 passed" /tmp/branch-prune.log \
+    || { echo "GATE: expected exactly 34 branch-prune tests to run and pass (payload/count, \
+policy, integration, grouped prune, and the row-level prune: one delete per row, its \
+coalesced tag set and backlog metrics) — libtest exits \
 0 when a positional filter matches nothing, so a module rename would silently un-gate the \
 guards that decide which branch's index is deleted. If you ADDED a test here, bump this \
 count."; exit 1; }
