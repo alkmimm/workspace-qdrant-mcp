@@ -89,7 +89,20 @@ pub(crate) async fn record_enqueued(
     Ok(())
 }
 
-/// Drop what is recorded for `branch`: a checkout follows it now.
+/// The branches something is recorded for under `watch_folder_id`.
+pub(crate) async fn recorded_branches(
+    pool: &SqlitePool,
+    watch_folder_id: &str,
+) -> Result<HashSet<String>, sqlx::Error> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT branch FROM branch_tips WHERE watch_folder_id = ?1")
+            .bind(watch_folder_id)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(b,)| b).collect())
+}
+
+/// Drop what is recorded for `branch`: the follower no longer holds it.
 pub(crate) async fn forget(
     pool: &SqlitePool,
     watch_folder_id: &str,

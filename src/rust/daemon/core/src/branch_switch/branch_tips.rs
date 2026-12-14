@@ -229,10 +229,15 @@ impl BranchTipFollower {
             trunk: trunk_name,
             heir_candidates: candidates,
         };
+        let recorded = indexed_tip::recorded_branches(io.pool, watch_id)
+            .await
+            .unwrap_or_default();
+        let mut followed = HashSet::new();
         let mut total = 0usize;
         for branch in tagged {
             match follow_target(&branch, trunk.as_ref(), &local, &checked_out) {
                 Some(target) => {
+                    followed.insert(branch.clone());
                     total += self
                         .follow_branch(io, &project, &branch, target, staged_now)
                         .await
@@ -240,16 +245,16 @@ impl BranchTipFollower {
                 // Its checkout follows it, or git no longer has it (the branch
                 // prune's business): check afresh if it comes back to us.
                 None => {
-                    if self
-                        .tips
-                        .remove(&(watch_id.to_string(), branch.clone()))
-                        .is_some()
-                    {
-                        if let Err(e) = indexed_tip::forget(io.pool, watch_id, &branch).await {
-                            warn!("branch tips: {}", e);
-                        }
-                    }
+                    self.tips.remove(&(watch_id.to_string(), branch.clone()));
                 }
+            }
+        }
+        // What is recorded for a branch this follower no longer holds would
+        // pin every fill-in read to it (the trunk the main folder checked out
+        // after a restart, which no in-memory tip remembered).
+        for branch in recorded.difference(&followed) {
+            if let Err(e) = indexed_tip::forget(io.pool, watch_id, branch).await {
+                warn!("branch tips: {}", e);
             }
         }
         total
@@ -284,9 +289,8 @@ impl BranchTipFollower {
             .and_then(|seen| git2::Oid::from_str(seen).ok())
             .or(target.first_from);
         let repo_root = PathBuf::from(p.root);
-        let tip = target.tip;
         let planned = tokio::task::spawn_blocking(move || {
-            plan_branch(&repo_root, tip, moved_from, &hashes).map(|plan| (plan, hashes))
+            plan_tip(&repo_root, target, moved_from, &hashes).map(|plan| (plan, hashes))
         })
         .await
         .ok()
@@ -331,6 +335,22 @@ impl BranchTipFollower {
         }
         applied.enqueued
     }
+}
+
+/// [`plan_branch`] at `target`'s tip from `moved_from`. A recorded tip git no
+/// longer has (a force-push then gc, a branch deleted and recreated) fails
+/// every plan from it: plan as on a first sighting instead of never again.
+fn plan_tip(
+    repo_root: &Path,
+    target: FollowTarget,
+    moved_from: Option<git2::Oid>,
+    hashes: &HashMap<String, Vec<String>>,
+) -> Option<TipPlan> {
+    plan_branch(repo_root, target.tip, moved_from, hashes).or_else(|| {
+        (moved_from != target.first_from)
+            .then(|| plan_branch(repo_root, target.tip, target.first_from, hashes))
+            .flatten()
+    })
 }
 
 /// The trunk hands each generation it leaves to the branches reading it; no
