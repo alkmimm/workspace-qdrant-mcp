@@ -570,8 +570,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo test -p workspace-qdrant-core --lib -- branch_switch:: \
         strategies::processing::file::item_metadata \
         --test-threads=4 2>&1 | tee /tmp/branch-switch.log; \
-    grep -q "^test result: ok\. 53 passed" /tmp/branch-switch.log \
-    || { echo "GATE: expected exactly 53 branch_switch + item_metadata tests to run and pass — \
+    grep -q "^test result: ok\. 57 passed" /tmp/branch-switch.log \
+    || { echo "GATE: expected exactly 57 branch_switch + item_metadata tests to run and pass — \
 libtest exits 0 when a positional filter matches nothing, so a module rename would silently \
 un-gate the membership reconcile, worktree discovery, the branch tip follower and the \
 inherit-before-move planning (worktree inheritance, trunk heirs). If you ADDED a test here, \
