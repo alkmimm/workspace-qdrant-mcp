@@ -25,25 +25,37 @@
 //! - it is clean in the worktree (`git status`): uncommitted content is the
 //!   branch's own and is indexed as before;
 //! - the branch holds no generation of it (its own generation wins in every
-//!   read), and the trunk holds one.
+//!   read), and the trunk holds exactly one: the content of its blob at that
+//!   indexed tip. `indexed_tip` only says the queue drained; an item that
+//!   failed, or one that ran before the tip was promoted, leaves the trunk
+//!   holding other content, and a branch inheriting it would read the wrong
+//!   bytes;
+//! - the trunk is not moving it: no queue item of the trunk is pending on it,
+//!   and it does not differ between the indexed tip and the trunk's ref. A
+//!   move's plan names its heirs when it is made (`tip_heirs`); a branch that
+//!   began to inherit after that would be left out, and read nothing once the
+//!   trunk's tag went.
 //!
 //! When the trunk later moves such a path, the branch tip follower hands the
 //! old generation to the branches inheriting it, in the same write that takes
-//! the trunk's tag off it (`tip_heirs`): inherit before the move.
+//! the trunk's tag off it (`tip_heirs`): inherit before the move. A path held
+//! back by any rule above is tagged as before: the cost of a wrong guess is a
+//! copy, never a branch reading the wrong content.
 //!
 //! The way back is covered too. A branch that held its own generation of a
 //! path and then returned to the trunk's content (a revert) kept its tag on
 //! the old generation: the bulk, the baseline and the divergent sets all skip
 //! a path the branch holds, and a revert is no change since the fork. Every
-//! read of the branch served the content it no longer had. When the trunk
-//! side is pinned to the tip the index holds, such a tag is released (the
-//! prune's per-branch delete, covered by the trunk's generation) and the
-//! branch inherits again. Only under `WQM_BRANCH_PRUNE_COVERED_DELETE=on`:
-//! under `dry` the delete side would keep the generation and log, and the
-//! next reconcile would enqueue the same no-op again.
+//! read of the branch served the content it no longer had. When the trunk's
+//! one generation is the branch's content under the same rules, such a tag is
+//! released (the prune's per-branch delete, covered by the trunk's generation)
+//! and the branch inherits again. Only under
+//! `WQM_BRANCH_PRUNE_COVERED_DELETE=on`: under `dry` the delete side would
+//! keep the generation and log, and the next reconcile would enqueue the same
+//! no-op again.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sqlx::SqlitePool;
 use tracing::{debug, info, warn};
@@ -58,6 +70,7 @@ use crate::strategies::processing::file::{covered_delete_policy, CoveredDeletePo
 use crate::unified_queue_schema::{ItemType, QueueOperation};
 
 use super::indexed_tip;
+use super::worktree_inherit_git::compare_off_runtime;
 use super::worktree_membership::WorktreeRef;
 
 /// SQLite's bound-parameter ceiling is 999; stay well under it.
@@ -89,48 +102,45 @@ pub(super) async fn inherited_paths(pool: &SqlitePool, target: &WorktreeRef<'_>)
     if trunk.name == target.branch {
         return Inherited::default();
     }
-    let indexed = indexed_tip::stored_tips(pool, target.main_watch_folder_id, &trunk.name)
+    let watch = target.main_watch_folder_id;
+    let indexed = indexed_tip::stored_tips(pool, watch, &trunk.name)
         .await
         .ok()
         .and_then(|s| s.indexed);
-    let (name, branch, wt_root) = (
+    let (Ok(trunk_gens), Ok(held), Ok(pending)) = (
+        generations_held_by(pool, watch, &trunk.name).await,
+        paths_held_by(pool, watch, target.branch).await,
+        pending_paths(pool, target.tenant_id, &trunk.name).await,
+    ) else {
+        return Inherited::default();
+    };
+    // A path the trunk's queue is still working on is never hashed: it is not
+    // a candidate.
+    let candidates: Vec<String> = trunk_gens
+        .keys()
+        .filter(|p| !pending.contains(*p))
+        .cloned()
+        .collect();
+    let compared = compare_off_runtime(
+        main_root,
         trunk.name.clone(),
         target.branch.to_string(),
         PathBuf::from(target.wt_root),
-    );
-    let pinned = indexed.clone();
-    let git = tokio::task::spawn_blocking(move || {
-        let changed =
-            indexed_tip::trunk_changed_paths(&main_root, &name, &branch, pinned.as_deref())?;
-        let dirty = dirty_paths(&wt_root)?;
-        Some((changed, dirty))
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some((changed, dirty)) = git else {
+        indexed.clone(),
+        trunk.tip,
+        candidates,
+    )
+    .await;
+    let Some(cmp) = compared else {
         debug!(
             "worktree inherit: git could not compare '{}' with the trunk",
             target.branch
         );
         return Inherited::default();
     };
-    let watch = target.main_watch_folder_id;
-    let (Ok(trunk_held), Ok(held)) = (
-        paths_held_by(pool, watch, &trunk.name).await,
-        paths_held_by(pool, watch, target.branch).await,
-    ) else {
-        return Inherited::default();
-    };
-    // Releasing deletes a tag: only against the trunk tip the index holds.
-    // Against the ref, a trunk still being indexed would hold the OLD
-    // content, and the branch's current generation would be dropped for it.
-    let release = if indexed.is_some() && releases_enabled() {
-        let back: Vec<String> = held
-            .iter()
-            .filter(|p| trunk_held.contains(*p) && !changed.contains(*p) && !dirty.contains(*p))
-            .cloned()
-            .collect();
+    let pinned_trunk = trunk_at_pin(&trunk_gens, &cmp.pinned_hashes);
+    let release = if releases_enabled() {
+        let back: Vec<String> = held.intersection(&pinned_trunk).cloned().collect();
         match outdated_holdings(pool, watch, &trunk.name, target.branch, &back).await {
             Ok(r) => r,
             Err(e) => {
@@ -141,7 +151,7 @@ pub(super) async fn inherited_paths(pool: &SqlitePool, target: &WorktreeRef<'_>)
     } else {
         HashSet::new()
     };
-    let inherited = select_inherited(trunk_held, &changed, &dirty, &held);
+    let inherited = select_inherited(pinned_trunk, &cmp.unsettled, &cmp.dirty, &held);
     if !inherited.is_empty() || !release.is_empty() {
         info!(
             "worktree inherit: {} file(s) of '{}' are the trunk's '{}' content at {}; \
@@ -158,6 +168,22 @@ pub(super) async fn inherited_paths(pool: &SqlitePool, target: &WorktreeRef<'_>)
         inherit: inherited,
         release,
     }
+}
+
+/// The trunk's paths whose one generation is the content of their blob at
+/// the pinned tip. `pinned_hashes` holds only settled, clean candidates, so
+/// every path here is one a branch may inherit or be released back to.
+fn trunk_at_pin(
+    trunk_gens: &HashMap<String, HashSet<String>>,
+    pinned_hashes: &HashMap<String, String>,
+) -> HashSet<String> {
+    trunk_gens
+        .iter()
+        .filter(|(path, gens)| {
+            gens.len() == 1 && pinned_hashes.get(*path).is_some_and(|h| gens.contains(h))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -278,37 +304,45 @@ pub(super) fn select_inherited(
         .collect()
 }
 
-/// Paths (relative to `wt_root`) with uncommitted changes in the worktree,
-/// untracked files included, ignored ones not. `None` when git cannot say.
-pub(super) fn dirty_paths(wt_root: &Path) -> Option<HashSet<String>> {
-    let repo = git2::Repository::open(wt_root)
-        .or_else(|_| git2::Repository::discover(wt_root))
-        .ok()?;
-    let prefix = crate::git::root_prefix(&repo, wt_root);
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let statuses = repo.statuses(Some(&mut opts)).ok()?;
-    let strip = format!("{prefix}/");
-    let mut out = HashSet::new();
-    for entry in statuses.iter() {
-        if entry.status() == git2::Status::CURRENT {
-            continue;
-        }
-        let Some(path) = entry.path().map(|p| p.replace('\\', "/")) else {
-            continue;
-        };
-        let rel = if prefix.is_empty() {
-            Some(path.as_str())
-        } else {
-            path.strip_prefix(&strip)
-        };
-        if let Some(rel) = rel {
-            out.insert(rel.to_string());
-        }
+/// Per path the trunk holds a generation of, the content hashes it holds.
+async fn generations_held_by(
+    pool: &SqlitePool,
+    watch_folder_id: &str,
+    trunk: &str,
+) -> Result<HashMap<String, HashSet<String>>, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT relative_path, file_hash FROM tracked_files
+         WHERE watch_folder_id = ?1
+           AND EXISTS (SELECT 1 FROM json_each(branches) WHERE value = ?2)",
+    )
+    .bind(watch_folder_id)
+    .bind(trunk)
+    .fetch_all(pool)
+    .await?;
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for (path, hash) in rows {
+        out.entry(path).or_default().insert(hash);
     }
-    Some(out)
+    Ok(out)
+}
+
+/// The paths a pending or in-progress queue item of `branch` covers: a move
+/// in flight, whose heirs were named before this reconcile.
+async fn pending_paths(
+    pool: &SqlitePool,
+    tenant_id: &str,
+    branch: &str,
+) -> Result<HashSet<String>, sqlx::Error> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT DISTINCT file_path FROM unified_queue
+         WHERE tenant_id = ?1 AND branch = ?2 AND file_path IS NOT NULL
+           AND status IN ('pending', 'in_progress')",
+    )
+    .bind(tenant_id)
+    .bind(branch)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(p,)| p).collect())
 }
 
 /// Every distinct path `branch` holds a generation of under `watch_folder_id`.

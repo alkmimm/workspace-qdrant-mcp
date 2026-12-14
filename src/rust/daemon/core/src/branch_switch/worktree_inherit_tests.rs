@@ -11,12 +11,17 @@ use std::path::{Path, PathBuf};
 use git2::{Commit, Oid, Repository, Signature};
 use wqm_common::hashing::compute_bytes_hash;
 
+use wqm_common::paths::RelativePath;
+
 use crate::allowed_extensions::AllowedExtensions;
 use crate::queue_operations::QueueManager;
+use crate::startup::reconciliation::branch_prune::build_prune_delete_payload;
+use crate::unified_queue_schema::{ItemType, QueueOperation};
 
 use super::reconcile_worktree_branches;
 use super::tests::{create_test_pool, insert_tracked_file, insert_watch_folder, setup_tables};
-use super::worktree_inherit::{dirty_paths, select_inherited};
+use super::worktree_inherit::select_inherited;
+use super::worktree_inherit_git::dirty_paths;
 
 fn set(items: &[&str]) -> HashSet<String> {
     items.iter().map(|s| s.to_string()).collect()
@@ -51,8 +56,9 @@ fn commit(repo: &Repository, refname: &str, files: &[(&str, &str)], parents: &[&
 }
 
 /// A repo whose trunk `main` is followed from git (the main folder sits on
-/// `develop`), a branch `feat` off it that edits `b.rs` and adds `n.rs`, and
-/// `feat` checked out in a real linked worktree. The index holds the trunk.
+/// `develop`), a branch `feat` off it that edits `b.rs` and adds `n.rs` (`a.rs`
+/// and `c.rs` are the trunk's), and `feat` checked out in a real linked
+/// worktree. The index holds the trunk.
 struct Fixture {
     _tmp: tempfile::TempDir,
     main_repo: PathBuf,
@@ -68,7 +74,11 @@ async fn fixture() -> Fixture {
     let c0 = commit(
         &repo,
         "refs/heads/main",
-        &[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")],
+        &[
+            ("a.rs", "fn a() {}"),
+            ("b.rs", "fn b() {}"),
+            ("c.rs", "fn c() {}"),
+        ],
         &[],
     );
     let base = repo.find_commit(c0).unwrap();
@@ -78,6 +88,7 @@ async fn fixture() -> Fixture {
         &[
             ("a.rs", "fn a() {}"),
             ("b.rs", "fn b2() {}"),
+            ("c.rs", "fn c() {}"),
             ("n.rs", "fn n() {}"),
         ],
         &[&base],
@@ -98,6 +109,7 @@ async fn fixture() -> Fixture {
     let trunk = ["main", "develop"];
     insert_tracked_file(&pool, "w1", &trunk, &h("fn a() {}"), "src/a.rs").await;
     insert_tracked_file(&pool, "w1", &trunk, &h("fn b() {}"), "src/b.rs").await;
+    insert_tracked_file(&pool, "w1", &trunk, &h("fn c() {}"), "src/c.rs").await;
     Fixture {
         _tmp: tmp,
         main_repo,
@@ -110,6 +122,11 @@ async fn fixture() -> Fixture {
 /// The paths the reconcile tagged `feat` on: per-file items and the bulk
 /// by-hash op alike.
 async fn reconcile(f: &Fixture) -> Vec<String> {
+    run_reconcile(f).await;
+    queued_paths(f).await
+}
+
+async fn run_reconcile(f: &Fixture) {
     let qm = QueueManager::new(f.pool.clone());
     reconcile_worktree_branches(
         &f.pool,
@@ -121,6 +138,17 @@ async fn reconcile(f: &Fixture) -> Vec<String> {
         &AllowedExtensions::default(),
     )
     .await;
+}
+
+async fn clear_queue(f: &Fixture) {
+    sqlx::query("DELETE FROM unified_queue")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// Every path a queue item of the tenant names (see [`reconcile`]).
+async fn queued_paths(f: &Fixture) -> Vec<String> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT item_type, payload_json FROM unified_queue WHERE tenant_id = 't1'")
             .fetch_all(&f.pool)
@@ -169,27 +197,31 @@ async fn an_uncommitted_edit_is_never_inherited() {
     assert!(paths.contains(&"src/a.rs".to_string()), "{paths:?}");
 }
 
-/// After a fetch the trunk's ref is ahead of what the index holds: the move
-/// changed `a.rs`, but the index still serves the trunk's OLD `a.rs`, which is
-/// exactly the branch's. Compared with the indexed tip, it is inherited.
+/// After a fetch the trunk's ref is ahead of what the index holds. The index
+/// still serves the trunk's OLD `a.rs`, exactly the branch's, but the move's
+/// plan may already have named its heirs without this branch: a path the trunk
+/// is moving is tagged until the move is indexed. `c.rs`, untouched, is still
+/// inherited.
 #[tokio::test]
-async fn the_inherited_set_compares_with_the_trunk_tip_the_index_holds() {
+async fn a_path_the_trunk_is_moving_is_tagged_until_the_move_is_indexed() {
     let f = fixture().await;
     let repo = Repository::open(&f.main_repo).unwrap();
     let c0 = repo.find_commit(f.c0).unwrap();
     commit(
         &repo,
         "refs/heads/main",
-        &[("a.rs", "fn a_next() {}"), ("b.rs", "fn b() {}")],
+        &[
+            ("a.rs", "fn a_next() {}"),
+            ("b.rs", "fn b() {}"),
+            ("c.rs", "fn c() {}"),
+        ],
         &[&c0],
     );
-    // Without a recorded tip, the ref decides: a.rs differs, so it is tagged.
-    assert!(reconcile(&f).await.contains(&"src/a.rs".to_string()));
+    let moving = vec!["src/a.rs", "src/b.rs", "src/n.rs"];
+    // Without a recorded tip, the ref decides: a.rs differs.
+    assert_eq!(reconcile(&f).await, moving);
 
-    sqlx::query("DELETE FROM unified_queue")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    clear_queue(&f).await;
     sqlx::query(
         "INSERT INTO branch_tips (watch_folder_id, branch, enqueued_tip, indexed_tip, updated_at)
          VALUES ('w1', 'main', ?1, ?1, '2026-12-14T00:00:00Z')",
@@ -198,7 +230,77 @@ async fn the_inherited_set_compares_with_the_trunk_tip_the_index_holds() {
     .execute(&f.pool)
     .await
     .unwrap();
-    assert_eq!(reconcile(&f).await, vec!["src/b.rs", "src/n.rs"]);
+    assert_eq!(
+        reconcile(&f).await,
+        moving,
+        "pinned to c0, a.rs is still moving between c0 and the ref"
+    );
+}
+
+/// `indexed_tip` only says the queue drained: a failed item, or one that ran
+/// before the tip was promoted, leaves the trunk holding other content. A
+/// branch reads the trunk's generation only when it is the blob at the tip
+/// (and the trunk's only one); else it tags its own, as before.
+#[tokio::test]
+async fn a_trunk_generation_that_is_not_its_tip_content_is_never_inherited() {
+    let f = fixture().await;
+    sqlx::query("UPDATE tracked_files SET file_hash = ?1 WHERE relative_path = 'src/a.rs'")
+        .bind(compute_bytes_hash(b"fn a_failed() {}"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        reconcile(&f).await,
+        vec!["src/a.rs", "src/b.rs", "src/n.rs"]
+    );
+
+    clear_queue(&f).await;
+    sqlx::query("UPDATE tracked_files SET file_hash = ?1 WHERE relative_path = 'src/a.rs'")
+        .bind(compute_bytes_hash(b"fn a() {}"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let debris = compute_bytes_hash(b"fn c_old() {}");
+    insert_tracked_file(&f.pool, "w1", &["main"], &debris, "src/c.rs").await;
+    assert_eq!(
+        reconcile(&f).await,
+        vec!["src/b.rs", "src/c.rs", "src/n.rs"],
+        "a.rs is the tip's content again; c.rs has two trunk generations"
+    );
+}
+
+/// A move in flight named its heirs when it was planned: a path the trunk's
+/// queue is still working on is tagged, never inherited.
+#[tokio::test]
+async fn a_path_the_trunks_queue_is_working_on_is_never_inherited() {
+    let f = fixture().await;
+    let qm = QueueManager::new(f.pool.clone());
+    let payload =
+        build_prune_delete_payload(&RelativePath::from_user_input("src/c.rs").unwrap(), "main")
+            .unwrap();
+    let (trunk_item, new) = qm
+        .enqueue_unified(
+            ItemType::File,
+            QueueOperation::Delete,
+            "t1",
+            "projects",
+            &payload,
+            Some("main"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(new);
+    run_reconcile(&f).await;
+    sqlx::query("DELETE FROM unified_queue WHERE queue_id = ?1")
+        .bind(&trunk_item)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued_paths(&f).await,
+        vec!["src/b.rs", "src/c.rs", "src/n.rs"]
+    );
 }
 
 #[test]
@@ -224,10 +326,11 @@ fn dirty_paths_are_relative_to_the_worktree_and_skip_ignored_files() {
 }
 
 /// `feat` once held its own `a.rs` (D) and reverted it to the trunk's content.
-/// Nothing re-read it: the branch kept answering from D. With the trunk side
-/// pinned to the indexed tip, the reconcile releases D and the branch reads
-/// the trunk's `a.rs` again. Against the bare ref it does not (a trunk still
-/// being indexed may hold the old content), so the pin is the precondition.
+/// Nothing re-read it: the branch kept answering from D. The reconcile now
+/// releases D and the branch reads the trunk's `a.rs` again — only when the
+/// trunk's one generation IS that content: a trunk whose item failed or ran
+/// ahead of its pin (a heir just handed the old content while the trunk took
+/// the new) keeps the branch's own generation.
 #[tokio::test]
 async fn a_branch_back_on_the_trunks_content_releases_its_outdated_generation() {
     let f = fixture().await;
@@ -243,38 +346,39 @@ async fn a_branch_back_on_the_trunks_content_releases_its_outdated_generation() 
         .unwrap();
         rows
     };
+    let trunk_a = |content: &'static str| {
+        let pool = f.pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE tracked_files SET file_hash = ?1
+                  WHERE relative_path = 'src/a.rs' AND branches LIKE '%\"main\"%'",
+            )
+            .bind(compute_bytes_hash(content.as_bytes()))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
 
-    let tagged = reconcile(&f).await;
-    assert!(
-        releases(f.pool.clone()).await.is_empty(),
-        "no pin, no release"
-    );
-    assert!(!tagged.contains(&"src/a.rs".to_string()), "{tagged:?}");
-
-    sqlx::query("DELETE FROM unified_queue")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO branch_tips (watch_folder_id, branch, enqueued_tip, indexed_tip, updated_at)
-         VALUES ('w1', 'main', ?1, ?1, '2026-12-14T00:00:00Z')",
-    )
-    .bind(f.c0.to_string())
-    .execute(&f.pool)
-    .await
-    .unwrap();
     super::worktree_inherit::RELEASES_ENABLED.with(|c| c.set(Some(false)));
-    reconcile(&f).await;
+    let tagged = reconcile(&f).await;
     assert!(
         releases(f.pool.clone()).await.is_empty(),
         "under the `dry` policy the delete side would keep it: nothing enqueued"
     );
-    sqlx::query("DELETE FROM unified_queue")
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    assert!(!tagged.contains(&"src/a.rs".to_string()), "{tagged:?}");
+    clear_queue(&f).await;
 
     super::worktree_inherit::RELEASES_ENABLED.with(|c| c.set(Some(true)));
+    trunk_a("fn a_next() {}").await;
+    reconcile(&f).await;
+    assert!(
+        releases(f.pool.clone()).await.is_empty(),
+        "the trunk holds other content than its tip's: the branch keeps its own"
+    );
+    clear_queue(&f).await;
+
+    trunk_a("fn a() {}").await;
     let tagged = reconcile(&f).await;
     super::worktree_inherit::RELEASES_ENABLED.with(|c| c.set(None));
     let released = releases(f.pool.clone()).await;

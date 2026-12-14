@@ -25,6 +25,7 @@ mod worktree_bulk;
 mod worktree_discovery;
 mod worktree_eligibility;
 mod worktree_inherit;
+mod worktree_inherit_git;
 mod worktree_membership;
 mod worktree_queue_purge;
 
