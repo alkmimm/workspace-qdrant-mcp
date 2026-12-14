@@ -97,7 +97,7 @@ pub async fn reconcile_ignore_rules(
 
     // Staleness must be measured per (path, branch) because the remedy is
     // per-branch: a stale `file|delete` drops ONE tag from the Layer-2 content row
-    // (`remove_branch_from_tracked_file`) and deliberately leaves the row alive
+    // (`remove_branches_from_tracked_file`) and deliberately leaves the row alive
     // whenever another branch still holds that content. Diffing a per-PATH
     // "indexed" set against a per-BRANCH remedy therefore cannot converge — the
     // path survives in `tracked_files`, is re-diagnosed stale on the next pass, and
@@ -395,7 +395,7 @@ mod tests {
     /// The #224 non-convergence, as a regression test.
     ///
     /// A path whose content is shared across branches keeps its row when the stale
-    /// delete drops one tag (`remove_branch_from_tracked_file` only deletes the row
+    /// delete drops one tag (`remove_branches_from_tracked_file` only deletes the row
     /// once the set empties). Under the old per-PATH diff the path stayed
     /// "indexed", so it was re-diagnosed stale on every pass and re-enqueued
     /// forever — 49 identical reconciles in 50 minutes on the live stack. Scoped to

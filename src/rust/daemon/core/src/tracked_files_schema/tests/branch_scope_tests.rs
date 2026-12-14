@@ -58,3 +58,42 @@ async fn tracked_files_with_hashes_scopes_to_one_branch() {
         .unwrap();
     assert_eq!(all.len(), 3);
 }
+
+/// A row-level branch prune drops every dead tag of a row in one update, and
+/// deletes the row only once no tag is left.
+#[tokio::test]
+async fn remove_branches_drops_the_whole_set_and_the_row_last() {
+    let pool = create_test_pool().await;
+    setup_tables(&pool).await;
+    track(&pool, "src/a.rs", "live", "h-a").await;
+    sqlx::query(r#"UPDATE tracked_files SET branches = '["dead-1","live","dead-2"]'"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let file_id: i64 = sqlx::query_scalar("SELECT file_id FROM tracked_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let branches = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    let left = remove_branches_from_tracked_file(&pool, file_id, &branches(&["dead-2", "dead-1"]))
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+    let set: String = sqlx::query_scalar("SELECT branches FROM tracked_files WHERE file_id = ?1")
+        .bind(file_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(set, r#"["live"]"#);
+
+    let left = remove_branches_from_tracked_file(&pool, file_id, &branches(&["live"]))
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracked_files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the emptied row is deleted");
+}

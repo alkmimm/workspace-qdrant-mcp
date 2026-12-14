@@ -3,6 +3,7 @@
 //! Consolidates logging, metrics, alerting, metrics history,
 //! remote monitoring, and tool monitoring into a single module namespace.
 
+pub mod branch_prune_metrics;
 pub mod checkout_lag_metrics;
 pub mod embedding_metrics;
 pub mod logging_config;

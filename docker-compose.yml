@@ -273,8 +273,10 @@ services:
       #   still served by another generation on a LIVE branch. off | dry (default,
       #   observe only) | on. Generations NOTHING else serves are always preserved
       #   (the mislabeled-corpus guard).
-      # _COVERED_CAP: per-run ceiling on those deletes (0 = unlimited, default
-      #   500); the rest is deferred to the next cycle. See docker/.env.example.
+      # _COVERED_CAP: per-run ceiling on those deletes, counted in tracked rows
+      #   (one queue item strips every dead branch of a row; 0 = unlimited,
+      #   default 500); the rest is deferred to the next cycle. See
+      #   docker/.env.example.
       # _INTERVAL_SECS: seconds between prune cycles after the start-up one
       #   (default 900, 0 = start-up only, floor 60).
       WQM_BRANCH_PRUNE_COVERED_DELETE: ${WQM_BRANCH_PRUNE_COVERED_DELETE:-}
@@ -691,8 +693,11 @@ services:
       - --housekeeping_interval=10s
       - --store_container_labels=false
       # The container id is enough; the per-cpu / per-disk / tcp families
-      # multiply cardinality for nothing this dashboard asks.
-      - --disable_metrics=percpu,sched,tcp,udp,advtcp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl,memory_numa
+      # multiply cardinality for nothing this dashboard asks. diskIO stays ON:
+      # it is the only per-container disk-write series (container_fs_writes_
+      # bytes_total, ~6 series a container), and qdrant's write storm of
+      # 2026-12-14 (up to 71 GB/h) was visible only in `docker stats`.
+      - --disable_metrics=percpu,sched,tcp,udp,advtcp,disk,hugetlb,referenced_memory,cpu_topology,resctrl,memory_numa
     volumes:
       - /:/rootfs:ro
       - /sys:/sys:ro

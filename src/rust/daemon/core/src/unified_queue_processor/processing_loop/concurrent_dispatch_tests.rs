@@ -532,7 +532,11 @@ fn prune_prefix_respects_lease_order_and_inline_priority() {
     items[2].item_type = ItemType::Text;
     assert_eq!(prune_prefix_len(&items), 0);
     items.pop();
+    // Each item carries its own dead set, so branches mix within a batch...
     items[1].branch = "another-dead-branch".into();
+    assert_eq!(prune_prefix_len(&items), 2);
+    // ...but one tenant's filter can never write another tenant's points.
+    items[1].tenant_id = "another-tenant".into();
     assert_eq!(prune_prefix_len(&items), 1);
 }
 
