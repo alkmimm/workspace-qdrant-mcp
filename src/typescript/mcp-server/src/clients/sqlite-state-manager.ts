@@ -400,6 +400,21 @@ export class SqliteStateManager {
     return trackedFilesQueries.getTrackedFileCountsByBranch(this.db, watchFolderId);
   }
 
+  /** The tip the index holds `branch` at, when the daemon recorded one. */
+  getIndexedBranchTip(watchFolderId: string, branch: string): string | null {
+    return trackedFilesQueries.getIndexedBranchTip(this.db, watchFolderId, branch);
+  }
+
+  /** Every distinct path the index holds under `branch` (best-effort). */
+  getTrackedPathsOnBranch(watchFolderId: string, branch: string): Set<string> {
+    return trackedFilesQueries.getTrackedPathsOnBranch(this.db, watchFolderId, branch);
+  }
+
+  /** Per branch, the distinct paths it shares with `trunk` (best-effort). */
+  getTrunkOverlapByBranch(watchFolderId: string, trunk: string): Map<string, number> {
+    return trackedFilesQueries.getTrunkOverlapByBranch(this.db, watchFolderId, trunk);
+  }
+
   /** Absolute path → relative_path + is_test + language (best-effort; see docs). */
   getFileAnnotationsByFilePaths(
     watchFolderId: string,

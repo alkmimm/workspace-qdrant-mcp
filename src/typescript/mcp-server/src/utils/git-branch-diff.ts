@@ -21,6 +21,11 @@
  * local `release/platform` sat 1,406 commits behind origin while every agent
  * branch came off origin's tip (2026-11-11), so diffing against the stale
  * local tip reported thousands of "changed" paths the index held right.
+ *
+ * A caller may pin the base to a commit: the trunk tip the index HOLDS
+ * (`branch_tips.indexed_tip`), which lags the ref after a fetch until the
+ * daemon's queue has processed the move. Diffing against the ref there made
+ * every path the move changed vanish from the reads of a branch inheriting it.
  */
 
 import { execFile } from 'node:child_process';
@@ -98,9 +103,18 @@ function cached<T>(
 export function getPathsChangedBetween(
   repoRoot: string,
   base: string,
-  branch: string
+  branch: string,
+  baseCommit?: string | null
 ): Promise<ReadonlySet<string> | null> {
-  return getPathsChangedBetweenWith(repoRoot, base, branch, runGitRaw, Date.now, repoTrunk);
+  return getPathsChangedBetweenWith(
+    repoRoot,
+    base,
+    branch,
+    runGitRaw,
+    Date.now,
+    repoTrunk,
+    baseCommit
+  );
 }
 
 /** {@link getPathsChangedBetween} with an injectable git runner, clock and trunk (tests). */
@@ -110,10 +124,12 @@ export function getPathsChangedBetweenWith(
   branch: string,
   run: GitRunner,
   now: () => number,
-  trunkOf: TrunkLookup = noTrunk
+  trunkOf: TrunkLookup = noTrunk,
+  baseCommit?: string | null
 ): Promise<ReadonlySet<string> | null> {
-  return cached('branch_diff', diffCache, `${repoRoot}\0${base}\0${branch}`, now, () =>
-    computeChangedPaths(repoRoot, base, branch, run, trunkOf)
+  const pin = baseCommit ?? '';
+  return cached('branch_diff', diffCache, `${repoRoot}\0${base}\0${branch}\0${pin}`, now, () =>
+    computeChangedPaths(repoRoot, base, branch, run, trunkOf, pin)
   );
 }
 
@@ -122,11 +138,15 @@ async function computeChangedPaths(
   base: string,
   branch: string,
   run: GitRunner,
-  trunkOf: TrunkLookup
+  trunkOf: TrunkLookup,
+  baseCommit: string
 ): Promise<ReadonlySet<string> | null> {
   const present = await existingRefs(repoRoot, [base, branch], run);
   if (present === null) return null;
-  const baseRef = await tipRef(repoRoot, base, present, run, trunkOf);
+  // A pinned base still in the repository wins; one pruned since (a
+  // force-push, then gc) falls back to the ref, as with no pin at all.
+  const pinned = baseCommit !== '' && (await commitExists(repoRoot, baseCommit, run));
+  const baseRef = pinned ? baseCommit : await tipRef(repoRoot, base, present, run, trunkOf);
   const branchRef = await tipRef(repoRoot, branch, present, run, trunkOf);
   if (baseRef === undefined || branchRef === undefined) return null;
   const diffOut = await run(repoRoot, [
@@ -141,6 +161,12 @@ async function computeChangedPaths(
   ]);
   if (diffOut === null) return null;
   return new Set(diffOut.split('\0').filter((p) => p.length > 0));
+}
+
+/** Whether `commit` (a full or abbreviated hex id) names a commit in the repository. */
+async function commitExists(repoRoot: string, commit: string, run: GitRunner): Promise<boolean> {
+  if (!/^[0-9a-f]{7,64}$/i.test(commit)) return false;
+  return (await run(repoRoot, ['cat-file', '-e', `${commit}^{commit}`])) !== null;
 }
 
 /**

@@ -206,3 +206,47 @@ describe('countFilesAtBranchTip', () => {
     ]);
   });
 });
+
+describe('the trunk at the tip the index holds', () => {
+  beforeEach(() => clearBranchDiffCache());
+
+  const TIP = 'c0ffee1234567890c0ffee1234567890c0ffee12';
+
+  /** `runner` that also answers `cat-file -e <commit>^{commit}`. */
+  function pinRunner(known: string[]): ReturnType<typeof vi.fn> & GitRunner {
+    return vi.fn().mockImplementation(async (_root: string, args: readonly string[]) => {
+      if (args[0] === 'for-each-ref') return 'refs/heads/main\nrefs/heads/feat\n';
+      if (args[0] === 'cat-file') return known.includes(args[2] ?? '') ? '' : null;
+      if (args[0] === 'diff') return 'a.ts\0';
+      return null;
+    }) as ReturnType<typeof vi.fn> & GitRunner;
+  }
+
+  it('diffs from the indexed tip when the repository has it', async () => {
+    const run = pinRunner([`${TIP}^{commit}`]);
+    await getPathsChangedBetweenWith('/repo', 'main', 'feat', run, NOW, undefined, TIP);
+    const diffArgs = run.mock.calls.at(-1)?.[1] as string[];
+    expect(diffArgs).toContain(TIP);
+    expect(diffArgs).not.toContain('refs/heads/main');
+  });
+
+  it('falls back to the ref when the indexed tip is gone, or not a commit id', async () => {
+    const run = pinRunner([]);
+    await getPathsChangedBetweenWith('/repo', 'main', 'feat', run, NOW, undefined, TIP);
+    expect(run.mock.calls.at(-1)?.[1]).toContain('refs/heads/main');
+
+    clearBranchDiffCache();
+    const bogus = pinRunner(['--output=x^{commit}']);
+    await getPathsChangedBetweenWith('/repo', 'main', 'feat', bogus, NOW, undefined, '--output=x');
+    expect(bogus.mock.calls.some((c) => (c[1] as string[])[0] === 'cat-file')).toBe(false);
+    expect(bogus.mock.calls.at(-1)?.[1]).toContain('refs/heads/main');
+  });
+
+  it('keeps a separate answer per pinned tip', async () => {
+    const run = pinRunner([`${TIP}^{commit}`]);
+    await getPathsChangedBetweenWith('/repo', 'main', 'feat', run, NOW, undefined, TIP);
+    await getPathsChangedBetweenWith('/repo', 'main', 'feat', run, NOW);
+    const diffs = run.mock.calls.filter((c) => (c[1] as string[])[0] === 'diff');
+    expect(diffs).toHaveLength(2);
+  });
+});

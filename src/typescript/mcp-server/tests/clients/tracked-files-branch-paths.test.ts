@@ -8,8 +8,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
 
 import {
+  getIndexedBranchTip,
   getPathsTrackedOnBranch,
   getTrackedFileCountsByBranch,
+  getTrackedPathsOnBranch,
+  getTrunkOverlapByBranch,
 } from '../../src/clients/tracked-files-queries/index.js';
 
 let db: DatabaseType;
@@ -69,5 +72,34 @@ describe('getTrackedFileCountsByBranch', () => {
       { branch: 'feat', files: 3 },
       { branch: 'develop', files: 2 },
     ]);
+  });
+});
+
+describe('the trunk as the index holds it', () => {
+  it('reads the indexed tip the daemon recorded, null when none or no table', () => {
+    expect(getIndexedBranchTip(db, 'wf', 'develop')).toBeNull(); // no branch_tips yet
+    db.exec(`CREATE TABLE branch_tips (
+      watch_folder_id TEXT NOT NULL, branch TEXT NOT NULL,
+      enqueued_tip TEXT, indexed_tip TEXT, updated_at TEXT NOT NULL,
+      PRIMARY KEY (watch_folder_id, branch))`);
+    db.prepare(
+      "INSERT INTO branch_tips VALUES ('wf', 'develop', 'c2', 'c1', 't'), ('wf', 'feat', 'c9', NULL, 't')"
+    ).run();
+    expect(getIndexedBranchTip(db, 'wf', 'develop')).toBe('c1');
+    expect(getIndexedBranchTip(db, 'wf', 'feat')).toBeNull(); // enqueued, not yet indexed
+    expect(getIndexedBranchTip(db, 'other-wf', 'develop')).toBeNull();
+    expect(getIndexedBranchTip(null, 'wf', 'develop')).toBeNull();
+  });
+
+  it('lists a branch\'s paths and counts what each branch shares with the trunk', () => {
+    expect([...getTrackedPathsOnBranch(db, 'wf', 'develop')].sort()).toEqual([
+      'app/page.tsx',
+      'app/util.ts',
+    ]);
+    const overlap = getTrunkOverlapByBranch(db, 'wf', 'develop');
+    // feat holds its own page.tsx and the shared util.ts: both trunk paths.
+    expect(overlap.get('feat')).toBe(2);
+    expect(overlap.get('develop')).toBe(2);
+    expect(getTrunkOverlapByBranch(null, 'wf', 'develop').size).toBe(0);
   });
 });
