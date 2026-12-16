@@ -1,0 +1,75 @@
+# Unit tests of alerts.yml, run by `promtool test rules` in the static-checks
+# stage of docker/Dockerfile.memexd (every image build).
+#
+# They query ALERTS instead of using `alert_rule_test`, which would need the
+# full annotation text repeated here.
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # The shape measured on 2026-12-15/16: 5 minutes at 20 MB/s, 10 minutes idle,
+  # 24 GB/h. No 5 m rate stays high for long, so the hour's total must catch it.
+  # memexd writes the same and is not this alert's business.
+  - name: QdrantWriteStorm fires on bursts that add up
+    interval: 1m
+    input_series:
+      - series: 'up{job="docker_inventory", container_id="q1", container_name="wqm-qdrant", service="qdrant"}'
+        values: '0x150'
+      - series: 'up{job="docker_inventory", container_id="m1", container_name="wqm-memexd", service="memexd"}'
+        values: '0x150'
+      - series: 'container_fs_writes_bytes_total{job="cadvisor", container_id="q1", device="/dev/sdd"}'
+        values: '0+1200000000x4 6000000000+0x9 6000000000+1200000000x4 12000000000+0x9 12000000000+1200000000x4 18000000000+0x9 18000000000+1200000000x4 24000000000+0x9 24000000000+1200000000x4 30000000000+0x9 30000000000+1200000000x4 36000000000+0x9 36000000000+1200000000x4 42000000000+0x9 42000000000+1200000000x4 48000000000+0x9 48000000000+1200000000x4 54000000000+0x9 54000000000+1200000000x4 60000000000+0x9'
+      - series: 'container_fs_writes_bytes_total{job="cadvisor", container_id="m1", device="/dev/sdd"}'
+        values: '0+1200000000x4 6000000000+0x9 6000000000+1200000000x4 12000000000+0x9 12000000000+1200000000x4 18000000000+0x9 18000000000+1200000000x4 24000000000+0x9 24000000000+1200000000x4 30000000000+0x9 30000000000+1200000000x4 36000000000+0x9 36000000000+1200000000x4 42000000000+0x9 42000000000+1200000000x4 48000000000+0x9 48000000000+1200000000x4 54000000000+0x9 54000000000+1200000000x4 60000000000+0x9'
+    promql_expr_test:
+      - expr: ALERTS{alertname="QdrantWriteStorm", alertstate="firing"}
+        eval_time: 2h
+        exp_samples:
+          - labels: 'ALERTS{alertname="QdrantWriteStorm", alertstate="firing", component="infra", container_id="q1", container_name="wqm-qdrant", service="qdrant", severity="warning"}'
+            value: 1
+
+  # 4 MB/s without a pause is 14.4 GB/h.
+  - name: QdrantWriteStorm stays quiet under 18 GB/h
+    interval: 1m
+    input_series:
+      - series: 'up{job="docker_inventory", container_id="q1", container_name="wqm-qdrant", service="qdrant"}'
+        values: '0x150'
+      - series: 'container_fs_writes_bytes_total{job="cadvisor", container_id="q1", device="/dev/sdd"}'
+        values: '0+240000000x150'
+    promql_expr_test:
+      - expr: ALERTS{alertname="QdrantWriteStorm"}
+        eval_time: 2h
+        exp_samples: []
+
+  # One 12 GB burst (a segment merge) and nothing after it.
+  - name: QdrantWriteStorm ignores a lone burst
+    interval: 1m
+    input_series:
+      - series: 'up{job="docker_inventory", container_id="q1", container_name="wqm-qdrant", service="qdrant"}'
+        values: '0x150'
+      - series: 'container_fs_writes_bytes_total{job="cadvisor", container_id="q1", device="/dev/sdd"}'
+        values: '0x59 0+2400000000x4 12000000000+0x85'
+    promql_expr_test:
+      - expr: ALERTS{alertname="QdrantWriteStorm"}
+        eval_time: 1h30m
+        exp_samples: []
+
+  # The storm ends: the alert clears once the hour behind it is quiet.
+  - name: QdrantWriteStorm clears after the storm
+    interval: 1m
+    input_series:
+      - series: 'up{job="docker_inventory", container_id="q1", container_name="wqm-qdrant", service="qdrant"}'
+        values: '0x240'
+      - series: 'container_fs_writes_bytes_total{job="cadvisor", container_id="q1", device="/dev/sdd"}'
+        values: '0+600000000x99 60000000000+0x140'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="QdrantWriteStorm", alertstate="firing"})
+        eval_time: 1h30m
+        exp_samples:
+          - value: 1
+      - expr: ALERTS{alertname="QdrantWriteStorm"}
+        eval_time: 3h
+        exp_samples: []

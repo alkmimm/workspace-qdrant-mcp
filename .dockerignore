@@ -16,6 +16,8 @@ docker/*
 !docker/memexd-entrypoint.sh
 !docker/jdtls-wrapper.sh
 !docker/content-mtimes.sh
+!docker/prometheus/alerts.yml
+!docker/prometheus/alerts_test.yml
 
 # TaskMaster and Claude config
 .taskmaster/
