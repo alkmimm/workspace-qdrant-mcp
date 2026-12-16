@@ -1559,6 +1559,11 @@ COPY assets/default_configuration.yaml assets/default_configuration.yaml
 # path-discipline.sh hard-requires this audit doc. The rest of docs/ is
 # excluded by .dockerignore, which carries a matching `!` exception for it.
 COPY docs/specs/16-path-abstraction-audit.md docs/specs/16-path-abstraction-audit.md
+# The alert rules and their unit tests, run by the promtool of the Prometheus
+# that loads them: keep this tag equal to the `prometheus` service's image in
+# docker-compose.yml.
+COPY --from=prom/prometheus:v2.55.0 /bin/promtool /usr/local/bin/promtool
+COPY docker/prometheus/alerts.yml docker/prometheus/alerts_test.yml docker/prometheus/
 
 # The real ONNX version this build compiles against. Passed to the version
 # check so it validates the ACTUAL build input — docker/ and .github/ are
@@ -1577,6 +1582,8 @@ RUN set -eux; \
     sh scripts/git-hooks/test-install.sh; \
     bash scripts/ci/wsl-memory-guards-selftest.sh /repo; \
     bash scripts/ci/trunk-autopull-selftest.sh /repo; \
+    promtool check rules docker/prometheus/alerts.yml; \
+    promtool test rules docker/prometheus/alerts_test.yml; \
     touch /static-checks.ok
 
 # ─────────────────────────────────────────────
