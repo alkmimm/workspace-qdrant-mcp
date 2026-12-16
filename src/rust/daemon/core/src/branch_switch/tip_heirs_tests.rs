@@ -136,11 +136,12 @@ async fn an_untag_already_pending_takes_the_heirs_named_now() {
         .unwrap();
     assert!(new);
     let meta = |pool: sqlx::SqlitePool, id: String| async move {
-        let m: String = sqlx::query_scalar("SELECT metadata FROM unified_queue WHERE queue_id = ?1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let m: String =
+            sqlx::query_scalar("SELECT metadata FROM unified_queue WHERE queue_id = ?1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         serde_json::from_str::<serde_json::Value>(&m).unwrap()
     };
 
@@ -162,6 +163,8 @@ async fn an_untag_already_pending_takes_the_heirs_named_now() {
         hash: h("g"),
         branches: vec!["wt-d".to_string()],
     };
-    assert!(!refresh_pending_heirs(&pool, &queue_id, &later).await.unwrap());
+    assert!(!refresh_pending_heirs(&pool, &queue_id, &later)
+        .await
+        .unwrap());
     assert_eq!(meta(pool, queue_id).await["inherit"], now.to_json());
 }
