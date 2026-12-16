@@ -320,8 +320,8 @@ async fn a_recorded_tip_the_follower_cannot_use_never_pins_it() {
     let pool = create_test_pool().await;
     setup_tables(&pool).await;
     insert_watch_folder(&pool, "w1", "t1", &root.to_string_lossy()).await;
-    insert_tracked_file(&pool, "w1", &["main"], &h("1"), "a.rs").await;
-    insert_tracked_file(&pool, "w1", &["feat"], &h("1"), "a.rs").await;
+    // One row per content: both branches hold c1's version.
+    insert_tracked_file(&pool, "w1", &["main", "feat"], &h("1"), "a.rs").await;
     let lost = "0123456789abcdef0123456789abcdef01234567";
     for (branch, tip) in [("feat", lost.to_string()), ("main", c1.to_string())] {
         sqlx::query(
