@@ -116,6 +116,44 @@ describe('computeBranchCoverage', () => {
     expect(report.warnings).toEqual([]);
   });
 
+  it('counts what a worktree branch inherits from the trunk (tags only what differs)', async () => {
+    // The trunk indexes 90 files. `agent/x` changed a.ts and b.ts and added
+    // new.ts; it holds its own a.ts and new.ts, plus a legacy tag on the
+    // trunk's f0.ts. Everything else it reads through the trunk fill-in.
+    const trunkPaths = new Set(['a.ts', 'b.ts', ...Array.from({ length: 88 }, (_, i) => `f${i}.ts`)]);
+    const held = new Set(['a.ts', 'new.ts', 'f0.ts']);
+    const report = await computeBranchCoverage({
+      counts: [
+        { branch: 'release', files: 90 },
+        { branch: 'agent/x', files: 3 },
+      ],
+      trunk: 'release',
+      git: {
+        checkouts: async () => [
+          { path: '/repo', branch: 'release' },
+          { path: '/repo/wt', branch: 'agent/x' },
+        ],
+        tipFiles: async () => 100,
+        changedVsTrunk: async () => new Set(['a.ts', 'b.ts', 'new.ts']),
+      },
+      inheritance: {
+        trunkPaths,
+        overlap: new Map([['agent/x', 2]]),
+        heldOf: (_branch, paths) => new Set(paths.filter((p) => held.has(p))),
+      },
+    });
+
+    const agent = report.branches.find((b) => b.branch === 'agent/x');
+    // 3 held + 87 inherited (88 trunk paths it holds none of, minus b.ts it changed).
+    expect(agent).toMatchObject({
+      indexed_files: 3,
+      effective_indexed_files: 90,
+      effective_ratio: 0.9,
+    });
+    expect(agent?.inherited_from_trunk).toBeUndefined();
+    expect(report.warnings).toEqual([]);
+  });
+
   it('still warns when an unlabelled worktree differs from the trunk', async () => {
     const report = await computeBranchCoverage({
       counts: [{ branch: 'main', files: 90 }],

@@ -27,6 +27,7 @@ mod graph_backfill;
 mod graph_ingest;
 mod graph_lsp_calls;
 mod ingest;
+mod inherit;
 mod item_metadata;
 mod keyword_extract;
 mod keyword_persist;
@@ -37,6 +38,7 @@ mod zero_byte;
 
 use item_metadata::{is_worktree_membership, worktree_read_root};
 
+pub(crate) use delete::{covered_delete_policy, CoveredDeletePolicy};
 pub(crate) use graph_backfill::{GraphBackfill, STEP_BUDGET as GRAPH_BACKFILL_STEP_BUDGET};
 
 use std::path::Path;

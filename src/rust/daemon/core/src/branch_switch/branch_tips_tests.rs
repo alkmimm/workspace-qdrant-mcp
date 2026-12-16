@@ -299,3 +299,59 @@ async fn the_follower_moves_the_trunk_to_origin_past_a_stale_worktree() {
     }
     assert_eq!(follower.tick(&pool, &qm, &ext).await, 0, "once per tip");
 }
+
+/// The recorded tips outlive the process. One git no longer has (a force-push
+/// then gc) failed every plan from it, so the branch was never followed
+/// again: it is planned as on a first sighting. And a row for a branch the
+/// follower no longer holds (here the trunk `main`, which the main folder has
+/// checked out) kept pinning every fill-in read to an old commit: it goes.
+#[tokio::test]
+async fn a_recorded_tip_the_follower_cannot_use_never_pins_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let repo = git2::Repository::init(&root).unwrap();
+    let c1 = commit(&repo, &[("a.rs", "1")], None);
+    let c2 = commit(&repo, &[("a.rs", "2")], Some(c1));
+    repo.reference("refs/heads/main", c1, true, "").unwrap();
+    repo.reference("refs/heads/feat", c2, true, "").unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+
+    let pool = create_test_pool().await;
+    setup_tables(&pool).await;
+    insert_watch_folder(&pool, "w1", "t1", &root.to_string_lossy()).await;
+    // One row per content: both branches hold c1's version.
+    insert_tracked_file(&pool, "w1", &["main", "feat"], &h("1"), "a.rs").await;
+    let lost = "0123456789abcdef0123456789abcdef01234567";
+    for (branch, tip) in [("feat", lost.to_string()), ("main", c1.to_string())] {
+        sqlx::query(
+            "INSERT INTO branch_tips (watch_folder_id, branch, enqueued_tip, indexed_tip, updated_at)
+             VALUES ('w1', ?1, ?2, ?2, '2026-12-14T00:00:00Z')",
+        )
+        .bind(branch)
+        .bind(tip)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let stage = tempfile::tempdir().unwrap();
+    let qm = QueueManager::new(pool.clone());
+    let ext = AllowedExtensions::default();
+    let mut follower = BranchTipFollower::new(stage.path().to_path_buf());
+    assert_eq!(
+        follower.tick(&pool, &qm, &ext).await,
+        1,
+        "feat's a.rs at c2, planned without the lost tip"
+    );
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT branch, enqueued_tip FROM branch_tips ORDER BY branch")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![("feat".to_string(), Some(c2.to_string()))],
+        "main's checkout follows it: nothing pins its reads"
+    );
+}

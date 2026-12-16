@@ -47,14 +47,17 @@ const HASH_LOOKUP_CHUNK: usize = 500;
 
 /// Tag `target.branch` in bulk on every worktree file the branch holds no
 /// generation of yet and whose working-tree content the main folder's index
-/// already holds. Returns the paths enqueued, which the per-file sets skip.
+/// already holds, except the paths it `inherits` from the trunk (never hashed:
+/// every pass would otherwise re-hash them, as they stay untagged). Returns the
+/// paths enqueued, which the per-file sets skip.
 pub(super) async fn enqueue_worktree_bulk(
     pool: &SqlitePool,
     queue_manager: &QueueManager,
     target: &WorktreeRef<'_>,
     allowed_extensions: &AllowedExtensions,
+    inherits: &HashSet<String>,
 ) -> HashSet<String> {
-    let entries = match hash_matched_entries(pool, target, allowed_extensions).await {
+    let entries = match hash_matched_entries(pool, target, allowed_extensions, inherits).await {
         Ok(e) => e,
         Err(e) => {
             warn!("worktree bulk: branch '{}': {}", target.branch, e);
@@ -97,6 +100,7 @@ async fn hash_matched_entries(
     pool: &SqlitePool,
     target: &WorktreeRef<'_>,
     allowed_extensions: &AllowedExtensions,
+    inherits: &HashSet<String>,
 ) -> Result<Vec<(String, String)>, String> {
     let missing =
         fetch_paths_missing_branch(pool, target.main_watch_folder_id, target.branch).await?;
@@ -109,7 +113,8 @@ async fn hash_matched_entries(
     let eligible: Vec<String> = missing
         .into_iter()
         .filter(|rel| {
-            !is_library_routed(rel)
+            !inherits.contains(rel)
+                && !is_library_routed(rel)
                 && worktree_path_eligible(
                     target.main_project_root,
                     &gate,

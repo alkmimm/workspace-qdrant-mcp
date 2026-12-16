@@ -6,6 +6,8 @@
 //! (row-level branch prune, see `prune_set`): Qdrant 1.20 applies every
 //! `set_payload` on a point of a non-appendable segment by copying the point,
 //! vectors included, so N tags dropped one write at a time cost N copies.
+//! For the same reason the branches that inherit the row as the trunk leaves
+//! it (`inherit`) are added in the very writes that drop the trunk's tag.
 
 use std::path::Path;
 use std::time::Instant;
@@ -18,6 +20,7 @@ use super::delete::{
     is_branch_prune_delete, is_covered_by_live_generation, preserve_pruned_entry,
     CoveredDeletePolicy,
 };
+use super::inherit::heirs_to_add;
 use crate::context::ProcessingContext;
 use crate::fts_batch_processor::{FtsBatchConfig, FtsBatchProcessor};
 use crate::processing_timings::PhaseTiming;
@@ -35,7 +38,8 @@ use crate::unified_queue_schema::UnifiedQueueItem;
 /// `remove` are the branches to drop from this row — `[item.branch]` for every
 /// delete but a row-level branch prune, which strips all the dead branches of
 /// the row in ONE Qdrant write (see `prune_set`). Every guard below is
-/// evaluated against the whole set.
+/// evaluated against the whole set. The item's heirs (`inherit`) are added in
+/// the same writes, so a row they take over never empties.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn delete_tracked_file_tags(
     ctx: &ProcessingContext,
@@ -51,6 +55,7 @@ pub(super) async fn delete_tracked_file_tags(
 ) -> UnifiedProcessorResult<()> {
     let bp = existing.base_point.as_deref();
     let tags = remove.join(",");
+    let heirs = heirs_to_add(pool, item, watch_folder_id, relative_path, existing, remove).await?;
 
     // Post-delete predicates (computed before mutating; the queries exclude THIS
     // row). Layer 2 stage 2: one row per content with a `branches` set; the
@@ -59,7 +64,7 @@ pub(super) async fn delete_tracked_file_tags(
     //   - other_refs_bp: another row (clone) still references base_point.
     //   - strip_from_point: the branches of `remove` no other row holds for
     //     base_point — only those leave the shared point's array.
-    let r_new_empty = would_remove_all_tags(&existing.branches, remove);
+    let r_new_empty = would_remove_all_tags(&existing.branches, remove) && heirs.is_empty();
 
     // Branch-prune safety net (paired with the marker bypass in
     // `process_file_delete`): when dropping `item.branch` would empty this file's
@@ -175,26 +180,8 @@ pub(super) async fn delete_tracked_file_tags(
                 );
                 return Err(e);
             }
-        } else if !strip_from_point.is_empty() {
-            // Content stays (another row/clone references it), but these branches
-            // are no longer held by any row — drop them from the shared point's
-            // array, in one write: each Qdrant write copies the points.
-            if let Err(e) = ctx
-                .storage_client
-                .remove_branches_from_base_point(&item.collection, bp, &strip_from_point)
-                .await
-            {
-                warn!(
-                    "Failed to drop branch(es) {} from base_point {} on delete of {}: {}",
-                    strip_from_point.join(","),
-                    bp,
-                    relative_path,
-                    e
-                );
-                if is_branch_prune_delete(item) {
-                    return Err(UnifiedProcessorError::Storage(e.to_string()));
-                }
-            }
+        } else {
+            edit_point_branches(ctx, item, bp, &strip_from_point, &heirs, relative_path).await?;
         }
     }
     timings.push(PhaseTiming {
@@ -202,30 +189,16 @@ pub(super) async fn delete_tracked_file_tags(
         duration_ms: t0.elapsed().as_millis() as u64,
     });
 
-    // SQLite: remove the branches from the content-row's set (deletes the row
-    // when its set empties; CASCADE drops qdrant_chunks).
     let t0 = Instant::now();
-    let remaining =
-        tracked_files_schema::remove_branches_from_tracked_file(pool, existing.file_id, remove)
-            .await;
+    let remaining = edit_row_tags(pool, existing, remove, &heirs, relative_path).await;
     timings.push(PhaseTiming {
         phase: "sqlite_cleanup",
         duration_ms: t0.elapsed().as_millis() as u64,
     });
-    let row_deleted = matches!(remaining, Ok(0));
-    if let Err(e) = &remaining {
-        warn!(
-            "SQLite branch-remove failed for {}: {}. Marked for reconciliation.",
-            relative_path, e
-        );
-        let _ = tracked_files_schema::mark_needs_reconcile(
-            pool,
-            existing.file_id,
-            &format!("branch_remove_failed: {}", e),
-        )
-        .await;
+    let Some(remaining) = remaining? else {
         return Ok(());
-    }
+    };
+    let row_deleted = remaining == 0;
 
     if row_deleted {
         // Content fully gone for this ROW — purge FTS5 (keyed by file_id, so it
@@ -283,23 +256,64 @@ pub(super) async fn delete_tracked_file_tags(
             super::keyword_persist::delete_extraction(pool, &doc_id).await;
         }
     } else {
-        // Branches removed but content remains — drop them from FTS5 metadata so
-        // `grep` on them no longer matches, keeping code_lines for the other
-        // branches.
-        for branch in remove {
-            remove_branch_from_fts5(ctx, existing.file_id, branch).await;
-        }
+        // Branches removed but content remains: keep code_lines for the other
+        // branches, retag the metadata `grep` matches on.
+        retag_fts5(ctx, existing.file_id, remove, &heirs).await;
     }
 
     info!(
-        "Removed branch {} for: {} in {}ms (row_deleted={}, delete_points={})",
+        "Removed branch {} for: {} in {}ms (row_deleted={}, delete_points={}, inherited_by=[{}])",
         tags,
         relative_path,
         delete_start.elapsed().as_millis(),
         row_deleted,
-        delete_points
+        delete_points,
+        heirs.join(",")
     );
     Ok(())
+}
+
+/// SQLite: take `remove` off the content-row's set and put `heirs` on (the
+/// row is deleted when its set empties; CASCADE drops qdrant_chunks). Returns
+/// the branches remaining. On failure the row is marked for reconciliation and
+/// the delete ends (`Ok(None)`), unless heirs were due: Qdrant already hands
+/// them the generation, while the authority would still name the trunk and no
+/// heir, and every read but Qdrant's would drop the path on them. That is an
+/// error, so the item is retried; the edit is idempotent (the heirs still hold
+/// no generation in SQLite and are revalidated).
+async fn edit_row_tags(
+    pool: &SqlitePool,
+    existing: &tracked_files_schema::TrackedFile,
+    remove: &[String],
+    heirs: &[String],
+    relative_path: &str,
+) -> UnifiedProcessorResult<Option<usize>> {
+    let result =
+        tracked_files_schema::edit_tracked_file_branches(pool, existing.file_id, remove, heirs)
+            .await;
+    let e = match result {
+        Ok(remaining) => return Ok(Some(remaining)),
+        Err(e) => e,
+    };
+    warn!(
+        "SQLite branch-remove failed for {}: {}. Marked for reconciliation.",
+        relative_path, e
+    );
+    let _ = tracked_files_schema::mark_needs_reconcile(
+        pool,
+        existing.file_id,
+        &format!("branch_remove_failed: {}", e),
+    )
+    .await;
+    if heirs.is_empty() {
+        return Ok(None);
+    }
+    Err(UnifiedProcessorError::Storage(format!(
+        "SQLite branch edit failed for {} after its Qdrant edit (heirs: {}): {}",
+        relative_path,
+        heirs.join(","),
+        e
+    )))
 }
 
 /// Delete Qdrant points for a tracked file.
@@ -356,6 +370,70 @@ async fn cleanup_fts5(ctx: &ProcessingContext, existing: &tracked_files_schema::
             );
         } else {
             debug!("FTS5: deleted code_lines for file_id={}", existing.file_id);
+        }
+    }
+}
+
+/// Drop the branches of `remove` that leave a row and keep its content, from
+/// its Qdrant point's `branch` array, adding `heirs`, in ONE write: each
+/// Qdrant write copies the points. The content stays (another row or clone
+/// references it, or the heirs take it over). A failure is retried for a
+/// branch prune, and whenever heirs were due: a heir missing from Qdrant would
+/// read the file through no generation, the authority ahead of the point.
+async fn edit_point_branches(
+    ctx: &ProcessingContext,
+    item: &UnifiedQueueItem,
+    bp: &str,
+    strip: &[String],
+    heirs: &[String],
+    relative_path: &str,
+) -> UnifiedProcessorResult<()> {
+    if strip.is_empty() && heirs.is_empty() {
+        return Ok(());
+    }
+    let Err(e) = ctx
+        .storage_client
+        .edit_branches_on_base_point(&item.collection, bp, strip, heirs)
+        .await
+    else {
+        return Ok(());
+    };
+    warn!(
+        "Failed to drop branch(es) {} (heirs: {}) on base_point {} on delete of {}: {}",
+        strip.join(","),
+        heirs.join(","),
+        bp,
+        relative_path,
+        e
+    );
+    if is_branch_prune_delete(item) || !heirs.is_empty() {
+        return Err(UnifiedProcessorError::Storage(e.to_string()));
+    }
+    Ok(())
+}
+
+/// Retag a row whose content stays: drop `remove` from its FTS5 metadata and
+/// add `heirs`, so `grep` matches it on exactly the branches holding it.
+async fn retag_fts5(ctx: &ProcessingContext, file_id: i64, remove: &[String], heirs: &[String]) {
+    for branch in remove {
+        remove_branch_from_fts5(ctx, file_id, branch).await;
+    }
+    for heir in heirs {
+        add_branch_to_fts5(ctx, file_id, heir).await;
+    }
+}
+
+/// Tag `branch` on the row's FTS5 metadata, so `grep` on it matches the row.
+async fn add_branch_to_fts5(ctx: &ProcessingContext, file_id: i64, branch: &str) {
+    if let Some(sdb) = &ctx.search_db {
+        if let Err(e) = sdb
+            .add_branch_to_file_metadata_by_file_ids(&[file_id], branch)
+            .await
+        {
+            warn!(
+                "FTS5: failed to add heir {} to file_id={}: {} (non-fatal)",
+                branch, file_id, e
+            );
         }
     }
 }

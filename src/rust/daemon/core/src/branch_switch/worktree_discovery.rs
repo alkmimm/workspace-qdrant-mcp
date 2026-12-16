@@ -22,10 +22,12 @@ use tracing::{debug, info, warn};
 use wqm_common::constants::COLLECTION_PROJECTS;
 
 use crate::allowed_extensions::AllowedExtensions;
-use crate::git::{canonicalize_host_path, is_leaf_worktree_root, LinkedWorktree};
+use crate::git::{canonicalize_host_path, LinkedWorktree};
 use crate::queue_operations::QueueManager;
 
 use super::worktree_bulk::{enqueue_worktree_bulk, paths_current_on_branch};
+use super::worktree_eligibility::readable_worktree_root;
+use super::worktree_inherit::{enqueue_releases, inherited_paths};
 use super::worktree_membership::{
     enqueue_worktree_divergent, enqueue_worktree_membership, enqueue_worktree_new_on_branch,
     WorktreeRef,
@@ -105,20 +107,7 @@ pub(super) async fn reconcile_linked_worktree(
     wt: &LinkedWorktree,
     allowed_extensions: &AllowedExtensions,
 ) -> usize {
-    let Some(branch) = wt.branch.as_deref() else {
-        return 0; // detached HEAD: no branch to tag
-    };
-    if crate::git::is_followed_trunk(Path::new(main_project_root), branch) {
-        // The branch tip follower holds the trunk at its git tip; this
-        // worktree's disk may be behind it (`git::followed_trunk`).
-        debug!(
-            "worktree membership: '{}' is the trunk, followed from git; not read from {}",
-            branch,
-            wt.root.display()
-        );
-        return 0;
-    }
-    let Some(wt_root) = readable_worktree_root(wt, main_project_root, branch) else {
+    let Some((branch, wt_root)) = reconcilable_worktree(wt, main_project_root) else {
         return 0;
     };
 
@@ -145,25 +134,34 @@ pub(super) async fn reconcile_linked_worktree(
         branch,
     };
 
+    // Inherited: the trunk's indexed content, read through the trunk fill-in
+    // and never tagged; an outdated tag on such content is released
+    // (`worktree_inherit`). No set below touches either.
+    let inherited = inherited_paths(pool, &target).await;
+    let n_released = enqueue_releases(queue_manager, &target, &inherited.release).await;
+    let settled = inherited.settled();
+
     // 0. Content the index already holds, matched by hash and tagged in bulk
     //    (no read, no embed). The per-file sets below skip these paths.
-    let bulk = enqueue_worktree_bulk(pool, queue_manager, &target, allowed_extensions).await;
+    let bulk =
+        enqueue_worktree_bulk(pool, queue_manager, &target, allowed_extensions, &settled).await;
+    let skip: HashSet<String> = bulk.union(&settled).cloned().collect();
 
     // 1. Shared baseline, read from the MAIN tree (dedup merges, no new vectors).
-    let base_skip: HashSet<String> = divergent.union(&bulk).cloned().collect();
+    let base_skip: HashSet<String> = divergent.union(&skip).cloned().collect();
     let n_base = enqueue_worktree_membership(pool, queue_manager, &target, &base_skip).await;
     record_enqueued(WorktreeSet::Baseline, n_base, tenant_id, branch, &wt_root);
 
     // 2. New-on-branch: what the main tree has no copy of, read from the worktree.
     let n_new =
-        enqueue_worktree_new_on_branch(pool, queue_manager, &target, allowed_extensions, &bulk)
+        enqueue_worktree_new_on_branch(pool, queue_manager, &target, allowed_extensions, &skip)
             .await;
     record_enqueued(WorktreeSet::NewOnBranch, n_new, tenant_id, branch, &wt_root);
 
     // 3. Divergent: the branch's own bytes, a new content-generation (#151),
     //    minus what the branch already holds with exactly those bytes.
     let current = paths_current_on_branch(pool, &target, &divergent).await;
-    let div_skip: HashSet<String> = bulk.union(&current).cloned().collect();
+    let div_skip: HashSet<String> = skip.union(&current).cloned().collect();
     let n_div = enqueue_worktree_divergent(
         queue_manager,
         &target,
@@ -174,60 +172,28 @@ pub(super) async fn reconcile_linked_worktree(
     .await;
     record_enqueued(WorktreeSet::Divergent, n_div, tenant_id, branch, &wt_root);
 
-    bulk.len() + n_base + n_new + n_div
+    n_released + bulk.len() + n_base + n_new + n_div
 }
 
-/// The worktree's root as the daemon reads it, or `None` when there is nothing
-/// to reconcile there: the main tree itself, a tree the daemon cannot read, or
-/// a directory that is not a leaf worktree checkout.
-fn readable_worktree_root(
-    wt: &LinkedWorktree,
+/// The branch and readable root of a worktree a pass reconciles: none for a
+/// detached HEAD (no branch to tag), for the trunk, or for a tree the daemon
+/// cannot read. The branch tip follower holds the trunk at its git tip; a
+/// worktree on it may be behind that tip (`git::followed_trunk`).
+fn reconcilable_worktree<'w>(
+    wt: &'w LinkedWorktree,
     main_project_root: &str,
-    branch: &str,
-) -> Option<String> {
-    // Fold the git-recorded path (possibly a `\\wsl.localhost\...` UNC form
-    // from a Windows-host `git worktree add`) to the daemon's native view.
-    // CATEGORY-B: used only for the process-local `is_dir()`/existence check;
-    // never persisted (reads happen from the main tree, not this path).
-    let wt_root = canonicalize_host_path(&wt.root.to_string_lossy());
-
-    // Defensive: the main tree is reconciled by its own caller; skip it.
-    if wt_root == main_project_root {
-        return None;
-    }
-
-    // The daemon must be able to read the worktree tree to check per-file
-    // existence; if not (e.g. an unfolded UNC path, or a stale admin entry
-    // for a removed worktree), there is nothing to reconcile.
-    if !Path::new(&wt_root).is_dir() {
+) -> Option<(&'w str, String)> {
+    let branch = wt.branch.as_deref()?;
+    if crate::git::is_followed_trunk(Path::new(main_project_root), branch) {
         debug!(
-            "worktree membership: tree {} for branch '{}' not readable by the daemon; skipping",
-            wt_root, branch
+            "worktree membership: '{}' is the trunk, followed from git; not read from {}",
+            branch,
+            wt.root.display()
         );
         return None;
     }
-
-    // Guard: the root must be a genuine linked-worktree *checkout*, not a
-    // stale/malformed admin entry whose `gitdir` resolved to a non-worktree
-    // directory. Observed 2026-08-06: an admin entry whose gitdir parent was
-    // the `.claude/worktrees` *container* (an ancestor of every sub-worktree)
-    // passed both guards above — `is_dir()` is true and it is not the main
-    // root — so the walk below enumerated EVERY file of EVERY sub-worktree,
-    // enqueuing ~89k phantom "new-on-branch" items (relative paths prefixed
-    // with the worktree name, which can never match the main tracked set)
-    // under one wrong branch. A real linked worktree always has a `.git`
-    // gitlink FILE (`gitdir: <main>/.git/worktrees/<name>`); the container
-    // has no `.git`, and a main repo has `.git` as a directory — so
-    // `is_leaf_worktree_root` rejects both.
-    if !is_leaf_worktree_root(Path::new(&wt_root)) {
-        warn!(
-            "worktree membership: {} for branch '{}' is not a leaf worktree checkout \
-             (no `.git` gitlink file); skipping to avoid a container-wide phantom walk",
-            wt_root, branch
-        );
-        return None;
-    }
-    Some(wt_root)
+    let wt_root = readable_worktree_root(wt, main_project_root, branch)?;
+    Some((branch, wt_root))
 }
 
 /// One of a worktree reconcile's three candidate sets, for its log line and

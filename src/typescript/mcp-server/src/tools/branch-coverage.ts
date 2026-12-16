@@ -11,6 +11,12 @@
  *
  * The tip count includes files the daemon never indexes (images, lockfiles),
  * so the ratio is compared with the TRUNK's own ratio, not with 100%.
+ *
+ * A linked worktree branch tags only what differs from the trunk: every file
+ * it shares with the trunk is read through the trunk fill-in (84% of the tags
+ * worktree branches held on tecsul, 2026-12-14, were the trunk's own
+ * generation). Its coverage is therefore what it holds plus what it inherits:
+ * the trunk's paths it neither holds nor changed between the two tips.
  */
 
 import type { BranchFileCount } from '../clients/tracked-files-queries/index.js';
@@ -54,6 +60,18 @@ export interface CoverageGit {
   tipFiles(branch: string): Promise<number | null>;
   /** Whether the branch and trunk have identical tracked file content. */
   matchesTrunk?(trunk: string, branch: string): Promise<boolean | null>;
+  /** Paths that differ between the trunk (as indexed) and the branch; `null` if unknown. */
+  changedVsTrunk?(trunk: string, branch: string): Promise<ReadonlySet<string> | null>;
+}
+
+/** What the report needs from the index to count inherited paths. */
+export interface CoverageInheritance {
+  /** Every path the index holds under the trunk. */
+  trunkPaths: ReadonlySet<string>;
+  /** Per branch, the paths it holds that the trunk holds too. */
+  overlap: ReadonlyMap<string, number>;
+  /** Which of `paths` the index holds under `branch`. */
+  heldOf(branch: string, paths: readonly string[]): ReadonlySet<string>;
 }
 
 /** A branch is flagged below this fraction of the trunk's own ratio. */
@@ -67,8 +85,9 @@ export async function computeBranchCoverage(params: {
   counts: readonly BranchFileCount[];
   trunk: string | null;
   git: CoverageGit;
+  inheritance?: CoverageInheritance;
 }): Promise<BranchCoverageReport> {
-  const { counts, trunk, git } = params;
+  const { counts, trunk, git, inheritance } = params;
   const checkoutOf = new Map<string, string>();
   for (const c of (await git.checkouts()) ?? []) {
     if (c.branch && !checkoutOf.has(c.branch)) checkoutOf.set(c.branch, c.path);
@@ -99,7 +118,19 @@ export async function computeBranchCoverage(params: {
 
   const trunkEntry = branches.find((b) => b.branch === trunk);
   const trunkRatio = trunkEntry?.ratio;
-  if (trunk && trunkEntry && git.matchesTrunk) {
+  if (trunk && trunkEntry && inheritance && git.changedVsTrunk) {
+    await Promise.all(
+      branches.map(async (b) => {
+        if (b.branch === trunk || b.checkout === undefined || b.tip_files === undefined) return;
+        const changed = await git.changedVsTrunk!(trunk, b.branch);
+        if (changed === null) return;
+        const inherited = inheritedPaths(b.branch, changed, inheritance);
+        if (changed.size === 0) b.inherited_from_trunk = true;
+        b.effective_indexed_files = b.indexed_files + inherited;
+        b.effective_ratio = Math.round((b.effective_indexed_files / b.tip_files) * 100) / 100;
+      })
+    );
+  } else if (trunk && trunkEntry && git.matchesTrunk) {
     await Promise.all(
       branches.map(async (b) => {
         if (b.branch === trunk || b.checkout === undefined || b.tip_files === undefined) return;
@@ -118,11 +149,13 @@ export async function computeBranchCoverage(params: {
     if (b.inherited_from_trunk) continue;
     const floor =
       trunkRatio !== undefined ? trunkRatio * PARTIAL_FRACTION_OF_TRUNK : PARTIAL_ABSOLUTE_RATIO;
-    if (b.ratio >= floor) continue;
+    const ratio = b.effective_ratio ?? b.ratio;
+    if (ratio >= floor) continue;
+    const held = b.effective_indexed_files ?? b.indexed_files;
     const pct = (r: number): string => `${Math.round(r * 100)}%`;
     warnings.push(
-      `Branch '${b.branch}' (checked out at ${b.checkout}): the index holds ${b.indexed_files} of ` +
-        `the ${b.tip_files} files in its tip (${pct(b.ratio)})` +
+      `Branch '${b.branch}' (checked out at ${b.checkout}): the index holds ${held} of ` +
+        `the ${b.tip_files} files in its tip (${pct(ratio)})` +
         (trunkRatio !== undefined ? `, against ${pct(trunkRatio)} on the trunk '${trunk}'` : '') +
         ` — reads scoped to it can miss files; verify absence on disk.`
     );
@@ -133,6 +166,22 @@ export async function computeBranchCoverage(params: {
   return report;
 }
 
+/**
+ * The trunk's paths `branch` reads through the fill-in: those it holds no
+ * generation of and that did not change between the two tips.
+ */
+function inheritedPaths(
+  branch: string,
+  changed: ReadonlySet<string>,
+  inheritance: CoverageInheritance
+): number {
+  const { trunkPaths, overlap, heldOf } = inheritance;
+  const refused = [...changed].filter((p) => trunkPaths.has(p));
+  const refusedHeld = refused.length > 0 ? heldOf(branch, refused).size : 0;
+  const notHeld = trunkPaths.size - (overlap.get(branch) ?? 0);
+  return Math.max(0, notHeld - (refused.length - refusedHeld));
+}
+
 /** Computes the coverage report for a tenant, or `null` when it cannot. */
 export type BranchCoverageProbe = (tenantId: string) => Promise<BranchCoverageReport | null>;
 
@@ -140,7 +189,13 @@ export type BranchCoverageProbe = (tenantId: string) => Promise<BranchCoverageRe
 export async function probeBranchCoverage(
   stateManager: Pick<
     SqliteStateManager,
-    'getWatchFolderIdByTenantId' | 'getProjectById' | 'getTrackedFileCountsByBranch'
+    | 'getWatchFolderIdByTenantId'
+    | 'getProjectById'
+    | 'getTrackedFileCountsByBranch'
+    | 'getIndexedBranchTip'
+    | 'getTrackedPathsOnBranch'
+    | 'getTrunkOverlapByBranch'
+    | 'getPathsTrackedOnBranch'
   >,
   tenantId: string
 ): Promise<BranchCoverageReport | null> {
@@ -155,17 +210,29 @@ export async function probeBranchCoverage(
       git: { checkouts: () => Promise.resolve(null), tipFiles: () => Promise.resolve(null) },
     });
   }
+  const trunk = getDefaultBranch(root);
+  // The trunk as the index holds it (`branch_tips.indexed_tip`), else its ref.
+  const indexedTip = trunk ? stateManager.getIndexedBranchTip(watchFolderId, trunk) : null;
+  // Without the overlap nothing inherited can be counted: plain ratios, as before.
+  const overlap = trunk ? stateManager.getTrunkOverlapByBranch(watchFolderId, trunk) : null;
   return computeBranchCoverage({
     counts,
-    trunk: getDefaultBranch(root),
+    trunk,
     git: {
       checkouts: () => listBranchCheckouts(root),
       tipFiles: (branch) => countFilesAtBranchTip(root, branch),
-      matchesTrunk: async (trunk, branch) => {
-        const changed = await getPathsChangedBetween(root, trunk, branch);
-        return changed === null ? null : changed.size === 0;
-      },
+      changedVsTrunk: (t, branch) => getPathsChangedBetween(root, t, branch, indexedTip),
     },
+    ...(trunk && overlap
+      ? {
+          inheritance: {
+            trunkPaths: stateManager.getTrackedPathsOnBranch(watchFolderId, trunk),
+            overlap,
+            heldOf: (branch, paths) =>
+              stateManager.getPathsTrackedOnBranch(watchFolderId, branch, paths),
+          },
+        }
+      : {}),
   });
 }
 

@@ -15,13 +15,17 @@
 mod branch_tips;
 mod db;
 mod handlers;
+pub mod indexed_tip;
 mod queue;
 mod tip_apply;
+mod tip_heirs;
 mod tip_stage;
 mod types;
 mod worktree_bulk;
 mod worktree_discovery;
 mod worktree_eligibility;
+mod worktree_inherit;
+mod worktree_inherit_git;
 mod worktree_membership;
 mod worktree_queue_purge;
 
@@ -37,6 +41,8 @@ mod tests;
 mod worktree_bulk_tests;
 #[cfg(test)]
 mod worktree_fork_divergence_tests;
+#[cfg(test)]
+mod worktree_inherit_tests;
 #[cfg(test)]
 mod worktree_queue_purge_tests;
 #[cfg(test)]

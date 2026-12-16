@@ -27,6 +27,15 @@
 //! `release/platform` worktree sat 1,406 commits behind origin (2026-11-11)
 //! while every agent branch came off origin's tip. The first time the follower
 //! sees such a trunk it diffs from the local tip, so what origin added joins in.
+//!
+//! Each tip whose plan fully entered the queue is recorded (`branch_tips`,
+//! schema v52), so a restart keeps the move's diff, and is promoted to the
+//! branch's INDEXED tip once the queue has processed it: the trunk tip every
+//! fill-in diff compares against (see `indexed_tip`).
+//!
+//! A trunk move also names, per path, the branches that inherit the trunk's
+//! current generation (`tip_heirs`): they read it through the trunk and take
+//! it over in the same write that moves the trunk's tag off.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,7 +48,9 @@ use crate::allowed_extensions::AllowedExtensions;
 use crate::queue_operations::QueueManager;
 
 use super::db;
+use super::indexed_tip;
 use super::tip_apply::{apply_plan, Target};
+use super::tip_heirs::{heir_candidates, plan_heirs, Heirs};
 use super::tip_stage::{stage_dir, sweep_stage};
 
 /// What one branch's tip asks of the index.
@@ -205,16 +216,28 @@ impl BranchTipFollower {
                 return 0;
             }
         };
+        let trunk_name = trunk.as_ref().map(|t| t.name.clone());
+        let candidates = trunk_name
+            .as_deref()
+            .map(|t| heir_candidates(t, &tagged, &checked_out, &local))
+            .unwrap_or_default();
         let project = Project {
             watch_id,
             tenant_id,
             root,
             live: local.keys().cloned().collect(),
+            trunk: trunk_name,
+            heir_candidates: candidates,
         };
+        let recorded = indexed_tip::recorded_branches(io.pool, watch_id)
+            .await
+            .unwrap_or_default();
+        let mut followed = HashSet::new();
         let mut total = 0usize;
         for branch in tagged {
             match follow_target(&branch, trunk.as_ref(), &local, &checked_out) {
                 Some(target) => {
+                    followed.insert(branch.clone());
                     total += self
                         .follow_branch(io, &project, &branch, target, staged_now)
                         .await
@@ -222,8 +245,16 @@ impl BranchTipFollower {
                 // Its checkout follows it, or git no longer has it (the branch
                 // prune's business): check afresh if it comes back to us.
                 None => {
-                    self.tips.remove(&(watch_id.to_string(), branch));
+                    self.tips.remove(&(watch_id.to_string(), branch.clone()));
                 }
+            }
+        }
+        // What is recorded for a branch this follower no longer holds would
+        // pin every fill-in read to it (the trunk the main folder checked out
+        // after a restart, which no in-memory tip remembered).
+        for branch in recorded.difference(&followed) {
+            if let Err(e) = indexed_tip::forget(io.pool, watch_id, branch).await {
+                warn!("branch tips: {}", e);
             }
         }
         total
@@ -240,8 +271,10 @@ impl BranchTipFollower {
     ) -> usize {
         let key = (p.watch_id.to_string(), branch.to_string());
         let tip_str = target.tip.to_string();
-        let previous = self.tips.get(&key).cloned();
+        let recorded = recorded_tip(io, p, branch).await;
+        let previous = self.tips.get(&key).cloned().or(recorded);
         if previous.as_deref() == Some(tip_str.as_str()) {
+            self.tips.insert(key, tip_str);
             return 0;
         }
         let hashes = match db::fetch_branch_tagged_hashes(io.pool, p.watch_id, branch).await {
@@ -256,13 +289,13 @@ impl BranchTipFollower {
             .and_then(|seen| git2::Oid::from_str(seen).ok())
             .or(target.first_from);
         let repo_root = PathBuf::from(p.root);
-        let tip = target.tip;
-        let plan =
-            tokio::task::spawn_blocking(move || plan_branch(&repo_root, tip, moved_from, &hashes))
-                .await
-                .ok()
-                .flatten();
-        let Some(plan) = plan else {
+        let planned = tokio::task::spawn_blocking(move || {
+            plan_tip(&repo_root, target, moved_from, &hashes).map(|plan| (plan, hashes))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((plan, hashes)) = planned else {
             debug!(
                 "branch tips: git could not answer for '{}' at {}",
                 branch, tip_str
@@ -270,15 +303,18 @@ impl BranchTipFollower {
             return 0;
         };
         if plan.reingest.is_empty() && plan.untag.is_empty() {
+            record_tip(io, p, branch, &tip_str).await;
             self.tips.insert(key, tip_str);
             return 0;
         }
+        let heirs = trunk_heirs(io.pool, p, branch, &plan, &hashes).await;
         let t = Target {
             watch_id: p.watch_id,
             tenant_id: p.tenant_id,
             root: p.root,
             branch,
             tip: &tip_str,
+            heirs: &heirs,
         };
         let dir = stage_dir(&self.stage_root, p.tenant_id, branch, &tip_str);
         let applied = apply_plan(
@@ -294,9 +330,80 @@ impl BranchTipFollower {
         staged_now.insert(dir);
         // Not settled: the next pass plans this tip again (see `Applied`).
         if applied.settled {
+            record_tip(io, p, branch, &tip_str).await;
             self.tips.insert(key, tip_str);
         }
         applied.enqueued
+    }
+}
+
+/// [`plan_branch`] at `target`'s tip from `moved_from`. A recorded tip git no
+/// longer has (a force-push then gc, a branch deleted and recreated) fails
+/// every plan from it: plan as on a first sighting instead of never again.
+fn plan_tip(
+    repo_root: &Path,
+    target: FollowTarget,
+    moved_from: Option<git2::Oid>,
+    hashes: &HashMap<String, Vec<String>>,
+) -> Option<TipPlan> {
+    plan_branch(repo_root, target.tip, moved_from, hashes).or_else(|| {
+        (moved_from != target.first_from)
+            .then(|| plan_branch(repo_root, target.tip, target.first_from, hashes))
+            .flatten()
+    })
+}
+
+/// The trunk hands each generation it leaves to the branches reading it; no
+/// other branch has heirs.
+async fn trunk_heirs(
+    pool: &SqlitePool,
+    p: &Project<'_>,
+    branch: &str,
+    plan: &TipPlan,
+    hashes: &HashMap<String, Vec<String>>,
+) -> HashMap<String, Heirs> {
+    if p.trunk.as_deref() != Some(branch) {
+        return HashMap::new();
+    }
+    let moved: Vec<String> = plan
+        .reingest
+        .iter()
+        .map(|(rel, _)| rel.clone())
+        .chain(plan.untag.iter().cloned())
+        .collect();
+    plan_heirs(pool, p.watch_id, p.root, moved, hashes, &p.heir_candidates).await
+}
+
+/// The tip last recorded as enqueued for `branch`, once it has been promoted
+/// to the branch's indexed tip if the queue has processed everything it asked
+/// for. `None` when nothing is recorded (or the table cannot be read).
+async fn recorded_tip(io: &Io<'_>, p: &Project<'_>, branch: &str) -> Option<String> {
+    let stored = match indexed_tip::stored_tips(io.pool, p.watch_id, branch).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            warn!("branch tips: {}", e);
+            return None;
+        }
+    };
+    if stored.enqueued.is_some() && stored.enqueued != stored.indexed {
+        match indexed_tip::promote_if_drained(io.pool, p.watch_id, p.tenant_id, branch).await {
+            Ok(true) => debug!(
+                "branch tips: '{}' ({}) indexed at {}",
+                branch,
+                p.tenant_id,
+                stored.enqueued.as_deref().unwrap_or_default()
+            ),
+            Ok(false) => {}
+            Err(e) => warn!("branch tips: {}", e),
+        }
+    }
+    stored.enqueued
+}
+
+/// Record that `tip`'s whole plan for `branch` entered the queue.
+async fn record_tip(io: &Io<'_>, p: &Project<'_>, branch: &str, tip: &str) {
+    if let Err(e) = indexed_tip::record_enqueued(io.pool, p.watch_id, branch, tip).await {
+        warn!("branch tips: {}", e);
     }
 }
 
@@ -314,6 +421,10 @@ struct Project<'a> {
     root: &'a str,
     /// Its live local branches: an untag is covered only by one of these.
     live: HashSet<String>,
+    /// The trunk the follower holds, when it holds one.
+    trunk: Option<String>,
+    /// The branches a trunk move may hand its generations to (`tip_heirs`).
+    heir_candidates: Vec<String>,
 }
 
 /// The tip the follower holds a branch at.

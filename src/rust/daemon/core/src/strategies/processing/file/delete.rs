@@ -46,7 +46,7 @@ pub(crate) fn parse_covered_delete_policy(raw: Option<&str>) -> CoveredDeletePol
 }
 
 /// Cached read of `WQM_BRANCH_PRUNE_COVERED_DELETE` (env is process-stable).
-pub(super) fn covered_delete_policy() -> CoveredDeletePolicy {
+pub(crate) fn covered_delete_policy() -> CoveredDeletePolicy {
     static POLICY: OnceLock<CoveredDeletePolicy> = OnceLock::new();
     *POLICY.get_or_init(|| {
         let raw = std::env::var("WQM_BRANCH_PRUNE_COVERED_DELETE").ok();

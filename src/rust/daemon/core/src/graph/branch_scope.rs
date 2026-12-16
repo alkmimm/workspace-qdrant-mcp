@@ -87,9 +87,19 @@ pub async fn resolve_branch_scope(
     let trunk = resolve_trunk(root.as_deref(), &rows, &branch);
     let changed = match (&root, &trunk) {
         (Some(root), Some(trunk)) if *trunk != branch => {
+            // Against the trunk tip the index holds, not the one its ref names
+            // now (`branch_switch::indexed_tip`).
+            let indexed =
+                crate::branch_switch::indexed_tip::indexed_tip_for_tenant(pool, tenant_id, trunk)
+                    .await;
             let (root, trunk, head) = (root.clone(), trunk.clone(), branch.clone());
             tokio::task::spawn_blocking(move || {
-                crate::git::paths_changed_between(&root, &trunk, &head)
+                crate::branch_switch::indexed_tip::trunk_changed_paths(
+                    &root,
+                    &trunk,
+                    &head,
+                    indexed.as_deref(),
+                )
             })
             .await
             .ok()

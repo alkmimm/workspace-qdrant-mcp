@@ -380,44 +380,6 @@ pub async fn delete_tracked_file(pool: &SqlitePool, file_id: i64) -> Result<(), 
     Ok(())
 }
 
-/// Remove `branches` from a content-row's `branches` set (Layer 2 stage 2).
-///
-/// If the set becomes empty the content is no longer held by any branch in this
-/// watch folder, so the row is deleted (CASCADE drops its `qdrant_chunks`);
-/// otherwise the set is updated in place. Returns the number of branches
-/// REMAINING (0 ⇒ the row was deleted).
-pub async fn remove_branches_from_tracked_file(
-    pool: &SqlitePool,
-    file_id: i64,
-    branches: &[String],
-) -> Result<usize, sqlx::Error> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT branches FROM tracked_files WHERE file_id = ?1")
-            .bind(file_id)
-            .fetch_optional(pool)
-            .await?;
-    let mut set = parse_branches(current);
-    set.retain(|b| !branches.contains(b));
-
-    if set.is_empty() {
-        sqlx::query("DELETE FROM tracked_files WHERE file_id = ?1")
-            .bind(file_id)
-            .execute(pool)
-            .await?;
-        Ok(0)
-    } else {
-        let json = serde_json::to_string(&set).unwrap_or_else(|_| "[]".to_string());
-        let now = timestamps::now_utc();
-        sqlx::query("UPDATE tracked_files SET branches = ?1, updated_at = ?2 WHERE file_id = ?3")
-            .bind(&json)
-            .bind(&now)
-            .bind(file_id)
-            .execute(pool)
-            .await?;
-        Ok(set.len())
-    }
-}
-
 /// Maximum chunks per batch insert. With 9 params per chunk, 100 * 9 = 900,
 /// safely under SQLite's default SQLITE_MAX_VARIABLE_NUMBER (999).
 pub(crate) const CHUNK_INSERT_BATCH_SIZE: usize = 100;

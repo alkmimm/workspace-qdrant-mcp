@@ -79,3 +79,93 @@ export function getTrackedFileCountsByBranch(
     return [];
   }
 }
+
+/**
+ * The tip the daemon's branch tip follower last saw the queue fully process for
+ * `branch` (`branch_tips.indexed_tip`, schema v52), or `null` when none is
+ * recorded: the follower does not hold that branch, has not drained it yet, or
+ * the daemon predates the table.
+ *
+ * The trunk fill-in diffs against it. After a fetch the trunk REF already
+ * names the new tip while the index still holds the old version of every path
+ * the move changed; a branch inheriting one of those paths (it holds no
+ * generation of its own) would drop it from every read until the queue caught
+ * up, although its copy is exactly the old version the index still serves.
+ */
+export function getIndexedBranchTip(
+  db: DatabaseType | null,
+  watchFolderId: string,
+  branch: string
+): string | null {
+  if (!db) return null;
+  try {
+    const row = db
+      .prepare(
+        `SELECT indexed_tip FROM branch_tips
+          WHERE watch_folder_id = ? AND branch = ? AND indexed_tip IS NOT NULL`
+      )
+      .get(watchFolderId, branch) as { indexed_tip: string } | undefined;
+    return row?.indexed_tip ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every distinct path the index holds under `branch` (best-effort: empty on failure). */
+export function getTrackedPathsOnBranch(
+  db: DatabaseType | null,
+  watchFolderId: string,
+  branch: string
+): Set<string> {
+  const out = new Set<string>();
+  if (!db) return out;
+  try {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT tf.relative_path FROM tracked_files tf
+          WHERE tf.watch_folder_id = ?
+            AND EXISTS (SELECT 1 FROM json_each(tf.branches) WHERE value = ?)`
+      )
+      .all(watchFolderId, branch) as Array<{ relative_path: string }>;
+    for (const row of rows) out.add(row.relative_path);
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+/**
+ * Per branch, how many distinct paths it holds that `trunk` holds too (any
+ * generation of each). A coverage report counts what a branch inherits from
+ * the trunk with it, without listing every branch's paths. `null` when the
+ * index cannot say: an empty map would read as "no branch holds any trunk
+ * path" and count every trunk path as inherited.
+ */
+export function getTrunkOverlapByBranch(
+  db: DatabaseType | null,
+  watchFolderId: string,
+  trunk: string
+): Map<string, number> | null {
+  const out = new Map<string, number>();
+  if (!db) return null;
+  try {
+    const rows = db
+      .prepare(
+        `WITH trunk_paths AS (
+           SELECT DISTINCT relative_path FROM tracked_files
+            WHERE watch_folder_id = ?
+              AND EXISTS (SELECT 1 FROM json_each(branches) WHERE value = ?)
+         )
+         SELECT je.value AS branch, COUNT(DISTINCT tf.relative_path) AS shared
+           FROM tracked_files tf, json_each(tf.branches) je
+          WHERE tf.watch_folder_id = ?
+            AND tf.relative_path IN (SELECT relative_path FROM trunk_paths)
+          GROUP BY je.value`
+      )
+      .all(watchFolderId, trunk, watchFolderId) as Array<{ branch: string; shared: number }>;
+    for (const row of rows) out.set(row.branch, row.shared);
+  } catch {
+    return null;
+  }
+  return out;
+}

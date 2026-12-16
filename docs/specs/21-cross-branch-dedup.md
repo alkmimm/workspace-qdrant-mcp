@@ -521,3 +521,99 @@ read as a complete one.
 from a generation that several branches share is resolved against the union of
 those branches' candidates, so a name that moved between files on only some of
 them can still score as a fan-out there.
+
+## Worktree branches inherit from the trunk (2026-12-14)
+
+**Why.** A worktree reconcile tagged its branch on every file of the worktree.
+On tecsul (2026-12-14), 84% of the tags non-trunk branches held (988,715 of
+1,177,391) sat on the trunk's own generation: a typical agent worktree tagged
+~6,300 files (~110k Qdrant points) to record "same as the trunk". Qdrant 1.20
+copies a point out of its indexed segment on every `set_payload`, so each tag
+was a copy, and the branch prune copied the points again when the worktree
+went. 127 worktrees kept qdrant writing 45–71 GB/h while the collection
+barely grew.
+
+**The rule.** The read surfaces already compose a branch's view from its own
+generations plus the trunk's generation of each path it neither holds nor
+changed (above). A worktree branch B therefore **inherits** the trunk's
+generation of path P, with no tag, when:
+
+1. P does not differ between the trunk tip the index holds and B's tip (git);
+2. P is clean in the worktree (`git status`; uncommitted content is B's own);
+3. B holds no generation of P;
+4. the trunk holds exactly one, and it is the content of P's blob at that
+   indexed tip. `indexed_tip` only says the queue drained: an item that
+   failed, or one that ran before the tip was promoted, leaves the trunk
+   holding other content;
+5. the trunk is not moving P: no queue item of the trunk is pending or in
+   progress on it, and P does not differ between the indexed tip and the
+   trunk's ref. A move's plan names its heirs when it is made; a branch that
+   began to inherit after that would be left out, and read nothing once the
+   trunk's tag went.
+
+A path any rule holds back is tagged as before: a wrong guess costs a copy,
+never a branch reading the wrong content.
+
+The worktree reconcile (`branch_switch::worktree_inherit`) takes those paths
+out of all four of its sets (bulk by hash, baseline, new on branch, divergent)
+before hashing anything. Tags that already exist stay: they go with the prune.
+A trunk the main folder has checked out is indexed from that disk, not from
+git, so a worktree there tags as before.
+
+**Inherit before the move.** The trunk moves a path in one place: the branch
+tip follower re-ingests it or untags it. Its plan (`branch_switch::tip_heirs`)
+lists, per path, the branches that inherit the generation the trunk leaves
+(served branches git still has, holding no generation of the path, whose tip
+blob hashes to that generation), and puts them in the item's metadata
+(`"inherit": {"hash", "branches"}`, outside the idempotency key). The delete
+side (`strategies::processing::file::inherit`, `delete_row`) revalidates them
+(same generation, still holding none of the path) and moves the tag in the
+SAME write that takes the trunk's off: one `set_payload` of
+(set − trunk) ∪ heirs on the generation's points
+(`edit_branches_on_base_point`), one statement on `tracked_files`
+(`edit_tracked_file_branches`, one `BEGIN IMMEDIATE` transaction), and the FTS
+mirror. A generation with heirs is never deleted. With no heirs it is deleted,
+which costs less than a copy. When heirs were due and the SQLite edit fails
+after the Qdrant one, the item is retried (the edit is idempotent) rather than
+left with Qdrant and the authority disagreeing. An untag carries no tip, so a
+later move's untag of the same path is the same queue item: while it is
+pending, it takes the heirs the later plan names.
+
+**The trunk tip the index holds** (`branch_tips`, state.db v52). The autopull
+moves `origin/<trunk>` before the queue has re-indexed what changed. Diffed
+against the ref, a path the move changed would leave every inheriting
+branch's reads until its item ran (minutes, up to the queue's latency),
+although the index still served that branch's content. The follower records
+per (watch folder, trunk) the tip it enqueued and promotes it to
+`indexed_tip` once no item of the trunk is pending. Every fill-in diff (the
+MCP's `git-branch-diff.ts` through the fallback guard and branch coverage,
+`graph::branch_scope`, and the inherit set itself) compares against
+`indexed_tip`, and against the ref when none is recorded or the commit is gone.
+The follower drops the row of a branch it no longer holds (a checkout follows
+it, git lost it), so no read stays pinned to it; and a recorded tip git no
+longer has is planned from as on a first sighting.
+
+**The way back.** A branch that held its own generation of P and returned to
+the trunk's content (a revert) kept its tag on the old generation: every set
+skips a path the branch holds, and a revert is no change since the fork. When
+the trunk's one generation is B's content under rules 1, 2, 4 and 5, the
+reconcile releases such a tag (the prune's per-branch delete, covered by the
+trunk's generation) and B inherits P again. Only under
+`WQM_BRANCH_PRUNE_COVERED_DELETE=on`: under `dry` the
+delete side would keep the generation and log, and the next reconcile would
+enqueue the same no-op.
+
+**Counting.** Branch coverage counts inherited paths: effective = held +
+(trunk paths − changed − held); when the index cannot say what each branch
+shares with the trunk, nothing inherited is counted (plain ratios, never every
+trunk path). The `memexd_indexed_files_count{branch}`
+metric counts tags, so it drops for inheriting worktrees.
+
+**Not covered.** `TextSearchService` (gRPC) has no fill-in: its callers are
+the MCP, whose six read surfaces apply it, and `wqm project search`, which
+searches every branch. A branch the index never tagged and no worktree checks
+out is not an heir; only the fill-in serves it, as before. Reverting the behaviour is safe: inheriting
+worktrees keep reading through the fill-in, and their next reconcile tags as
+before. The schema is not: memexd refuses a state.db newer than its code, so a
+revert also removes the v52 row from `schema_version` (memexd stopped);
+`branch_tips` can stay.

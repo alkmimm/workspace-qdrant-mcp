@@ -21,6 +21,12 @@
  *      also covers uncommitted edits the tips do not show).
  * When git cannot answer, rule 2 still applies. An entry whose path cannot be
  * read is kept: a metadata gap must not become silent data loss.
+ *
+ * Rule 1 compares against the trunk tip the index HOLDS when the daemon
+ * recorded one (`branch_tips.indexed_tip`), not the tip the trunk's ref names:
+ * a linked worktree branch tags only what differs from the trunk and inherits
+ * the rest, so right after a fetch the ref would call every path the move
+ * changed "changed" while the trunk's indexed copy is still the branch's own.
  */
 
 import { getPathsChangedBetween } from '../utils/git-branch-diff.js';
@@ -140,6 +146,22 @@ interface TrackedOnBranchSource {
     branch: string,
     relativePaths: readonly string[]
   ): ReadonlySet<string>;
+  /** The tip the index holds `branch` at (`branch_tips`), when recorded. */
+  getIndexedBranchTip?(watchFolderId: string, branch: string): string | null;
+}
+
+/** The trunk tip the index holds, or `null` (best-effort, like every lookup here). */
+function indexedTipOf(
+  stateManager: TrackedOnBranchSource | null | undefined,
+  watchFolderId: string | null | undefined,
+  trunk: string
+): string | null {
+  if (!watchFolderId || typeof stateManager?.getIndexedBranchTip !== 'function') return null;
+  try {
+    return stateManager.getIndexedBranchTip(watchFolderId, trunk);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -170,7 +192,12 @@ export function createFallbackGuard(params: {
     },
     changedBetweenTips: () =>
       projectRoot
-        ? getPathsChangedBetween(projectRoot, fallbackBranch, branch)
+        ? getPathsChangedBetween(
+            projectRoot,
+            fallbackBranch,
+            branch,
+            indexedTipOf(stateManager, watchFolderId, fallbackBranch)
+          )
         : Promise.resolve(null),
   });
 }

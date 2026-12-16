@@ -5,7 +5,10 @@
 
 use std::path::Path;
 
+use tracing::{debug, warn};
+
 use crate::allowed_extensions::AllowedExtensions;
+use crate::git::{canonicalize_host_path, is_leaf_worktree_root, LinkedWorktree};
 
 /// The MAIN folder's eligibility gate (project `.gitignore`/`.wqmignore` cascade
 /// + `global.wqmignore`), anchored at the main root.
@@ -46,4 +49,57 @@ pub(super) fn worktree_path_eligible(
     let main_root = Path::new(main_project_root);
     !gate.is_ignored_with_ancestors(main_root, &main_root.join(rel))
         && allowed_extensions.is_indexable(rel, collection)
+}
+
+/// The worktree's root as the daemon reads it, or `None` when there is nothing
+/// to reconcile there: the main tree itself, a tree the daemon cannot read, or
+/// a directory that is not a leaf worktree checkout.
+pub(super) fn readable_worktree_root(
+    wt: &LinkedWorktree,
+    main_project_root: &str,
+    branch: &str,
+) -> Option<String> {
+    // Fold the git-recorded path (possibly a `\\wsl.localhost\...` UNC form
+    // from a Windows-host `git worktree add`) to the daemon's native view.
+    // CATEGORY-B: used only for the process-local `is_dir()`/existence check;
+    // never persisted (reads happen from the main tree, not this path).
+    let wt_root = canonicalize_host_path(&wt.root.to_string_lossy());
+
+    // Defensive: the main tree is reconciled by its own caller; skip it.
+    if wt_root == main_project_root {
+        return None;
+    }
+
+    // The daemon must be able to read the worktree tree to check per-file
+    // existence; if not (e.g. an unfolded UNC path, or a stale admin entry
+    // for a removed worktree), there is nothing to reconcile.
+    if !Path::new(&wt_root).is_dir() {
+        debug!(
+            "worktree membership: tree {} for branch '{}' not readable by the daemon; skipping",
+            wt_root, branch
+        );
+        return None;
+    }
+
+    // Guard: the root must be a genuine linked-worktree *checkout*, not a
+    // stale/malformed admin entry whose `gitdir` resolved to a non-worktree
+    // directory. Observed 2026-08-06: an admin entry whose gitdir parent was
+    // the `.claude/worktrees` *container* (an ancestor of every sub-worktree)
+    // passed both guards above — `is_dir()` is true and it is not the main
+    // root — so the walk below enumerated EVERY file of EVERY sub-worktree,
+    // enqueuing ~89k phantom "new-on-branch" items (relative paths prefixed
+    // with the worktree name, which can never match the main tracked set)
+    // under one wrong branch. A real linked worktree always has a `.git`
+    // gitlink FILE (`gitdir: <main>/.git/worktrees/<name>`); the container
+    // has no `.git`, and a main repo has `.git` as a directory — so
+    // `is_leaf_worktree_root` rejects both.
+    if !is_leaf_worktree_root(Path::new(&wt_root)) {
+        warn!(
+            "worktree membership: {} for branch '{}' is not a leaf worktree checkout \
+             (no `.git` gitlink file); skipping to avoid a container-wide phantom walk",
+            wt_root, branch
+        );
+        return None;
+    }
+    Some(wt_root)
 }

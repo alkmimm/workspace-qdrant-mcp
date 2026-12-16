@@ -89,11 +89,42 @@ pub fn paths_changed_between(
     let trunk = followed_trunk_in(&repo);
     let base_oid = branch_tip(&repo, trunk.as_ref(), base)?;
     let head_oid = branch_tip(&repo, trunk.as_ref(), head)?;
+    changed_between_commits(&repo, repo_root, base_oid, head_oid)
+}
+
+/// [`paths_changed_between`] with the base pinned to a commit: the trunk tip
+/// the index holds (`branch_tips.indexed_tip`) rather than the one its ref
+/// names now. `None` when that commit is gone from the repository (pruned
+/// after a force-push) or `head` does not resolve: the caller falls back to
+/// the ref.
+pub fn paths_changed_from_commit(
+    repo_root: &Path,
+    base_commit: &str,
+    head: &str,
+) -> Option<Arc<HashSet<String>>> {
+    let repo = git2::Repository::open(repo_root).ok()?;
+    let base_oid = repo
+        .find_commit(git2::Oid::from_str(base_commit).ok()?)
+        .ok()?
+        .id();
+    let trunk = followed_trunk_in(&repo);
+    let head_oid = branch_tip(&repo, trunk.as_ref(), head)?;
+    changed_between_commits(&repo, repo_root, base_oid, head_oid)
+}
+
+/// The paths two commits disagree on, relative to `repo_root` (cached: a pair
+/// of commits never changes).
+fn changed_between_commits(
+    repo: &git2::Repository,
+    repo_root: &Path,
+    base_oid: git2::Oid,
+    head_oid: git2::Oid,
+) -> Option<Arc<HashSet<String>>> {
     let key = (repo_root.to_path_buf(), base_oid, head_oid);
     if let Some(hit) = CHANGED_CACHE.lock().unwrap().get(&key) {
         return Some(Arc::clone(hit));
     }
-    let prefix = root_prefix(&repo, repo_root);
+    let prefix = root_prefix(repo, repo_root);
     let base_tree = repo.find_commit(base_oid).ok()?.tree().ok()?;
     let head_tree = repo.find_commit(head_oid).ok()?.tree().ok()?;
     let diff = repo

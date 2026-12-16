@@ -46,11 +46,14 @@ struct Candidate {
     remove: Vec<String>,
 }
 
+/// A prune delete the batch can take: one that hands the row to no heir
+/// (`inherit`) — the batch only strips tags.
 pub(crate) fn is_project_prune(item: &UnifiedQueueItem) -> bool {
     item.item_type == ItemType::File
         && item.op == QueueOperation::Delete
         && item.collection == COLLECTION_PROJECTS
         && is_branch_prune_delete(item)
+        && super::inherit::inheritance_of(item).is_none()
 }
 
 pub(crate) fn prune_prefix_len(items: &[UnifiedQueueItem]) -> usize {
