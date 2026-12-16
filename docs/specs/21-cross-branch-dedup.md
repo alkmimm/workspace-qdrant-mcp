@@ -150,7 +150,15 @@ are never judged against that worktree's possibly older disk), and the fill-in
 diffs — `git::paths_changed_between` and the MCP server's `git-branch-diff.ts`
 — compare branches against that tip. The first time the follower sees a trunk
 that origin is ahead of, it diffs from the local tip, so what origin added
-joins in. The daemon never fetches: origin's ref is as fresh as the last fetch
+joins in. And once per process the trunk's whole tip is compared with the paths
+it is tagged on (`branch_switch::tip_fill`): an eligible file the trunk was never
+tagged on is ingested from the tip, recorded tip or not. The last seen tip lived
+in memory until state.db v52, so what a restart found already pulled into the
+local trunk was in no diff and stayed out for good (2026-12-16: 109 files of
+tecsul's `release/platform`, 3,452 of bws-engineer's `master`) — missing from
+every branch that fills in from the trunk, and tagged again by every new
+worktree. Only the trunk: another branch is meant to hold less than its tip,
+since it inherits what it shares. The daemon never fetches: origin's ref is as fresh as the last fetch
 anyone ran in the repository. A trunk the main folder has checked out stays
 the disk's — pull there.
 

@@ -48,6 +48,9 @@ pub(super) struct Applied {
     /// left unsettled and planned again on the next pass, until the older item
     /// has run and the newer one can enter.
     pub(super) settled: bool,
+    /// Something could not be staged or enqueued at all, as opposed to being in
+    /// the queue already.
+    pub(super) errored: bool,
 }
 
 /// Stage and enqueue one branch's plan.
@@ -61,7 +64,8 @@ pub(super) async fn apply_plan(
     live: &HashSet<String>,
 ) -> Applied {
     let gate = main_eligibility_gate(t.root);
-    let (mut reingested, mut untagged, mut settled) = (0usize, 0usize, true);
+    let (mut reingested, mut untagged) = (0usize, 0usize);
+    let (mut settled, mut errored) = (true, false);
     for (rel, bytes) in plan.reingest {
         // Every re-ingest passes the main scan's eligibility — a path the move
         // added must, a tagged one did when it was indexed. A library-format
@@ -72,7 +76,7 @@ pub(super) async fn apply_plan(
         }
         if !stage_file(dir, &rel, &bytes) {
             warn!("branch tips: could not stage {} of '{}'", rel, t.branch);
-            settled = false;
+            errored = true;
             continue;
         }
         match enqueue_reingest(queue_manager, t, &rel, dir).await {
@@ -83,7 +87,7 @@ pub(super) async fn apply_plan(
                     "branch tips: enqueue {} on '{}' failed: {}",
                     rel, t.branch, e
                 );
-                settled = false;
+                errored = true;
             }
         }
     }
@@ -94,7 +98,7 @@ pub(super) async fn apply_plan(
             Ok(false) => {}
             Err(e) => {
                 warn!("branch tips: untag {} on '{}' failed: {}", rel, t.branch, e);
-                settled = false;
+                errored = true;
             }
         }
     }
@@ -106,7 +110,8 @@ pub(super) async fn apply_plan(
     }
     Applied {
         enqueued: reingested + untagged,
-        settled,
+        settled: settled && !errored,
+        errored,
     }
 }
 
