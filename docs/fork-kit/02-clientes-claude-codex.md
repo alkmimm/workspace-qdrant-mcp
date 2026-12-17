@@ -78,6 +78,28 @@ curl -s -o /dev/null -w "%{http_code} exit=%{exitcode}\n" -H "Content-Type: appl
 - `exit=56` só no Windows significa que a resposta foi corrompida no caminho.
 - Se o problema persistir com um servidor atualizado, crie no antivírus uma exceção para `localhost:6335`.
 
+### Chamadas travam depois de reiniciar o MCP
+
+Sintoma: depois de um `make redeploy` ou de um reinício do `wqm-mcp`, a busca feita na conversa principal do Claude Desktop não responde e só termina no tempo limite do cliente (30 minutos, em 2026-12). Repetir a chamada não resolve. Um subagente pode responder normalmente, porque usa outra conexão.
+
+A causa é um `mcp-remote` antigo. Ele continua usando a sessão que o servidor já não conhece, recebe `404 Session not found` e só anota o erro no próprio log. O 0.1.38 tem o defeito; o 0.18.3 refaz a sessão sozinho. Para corrigir no Windows:
+
+1. Confira a versão:
+
+   ```powershell
+   npm ls -g mcp-remote
+   ```
+
+2. Instale a 0.18.3 ou mais nova:
+
+   ```powershell
+   npm install -g mcp-remote@0.18.3
+   ```
+
+3. Feche e reabra o Claude Desktop. O processo que já estava aberto continua na versão antiga.
+
+`apply-config-claude-http` e `register-mcp-client.py --transport mcp-remote` recusam uma versão mais antiga que a mínima.
+
 ## Codex
 
 Codex usa `config.toml`. Exemplo:

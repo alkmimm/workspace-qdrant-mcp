@@ -170,7 +170,7 @@ help:
 	@Write-Host "  start-daemon-fastembed - inicia memexd local com FastEmbed e gRPC"
 	@Write-Host "  build-ts            - instala deps e compila MCP TypeScript"
 	@Write-Host "  config/apply-config - gera/aplica configs Claude Desktop (http://localhost:50051) e Codex HTTP (http://localhost:6335/mcp)"
-	@Write-Host "  config-claude-http/apply-config-claude-http - Claude Desktop via mcp-remote bridge para o container HTTP (:6335/mcp). Requer: npm install -g mcp-remote"
+	@Write-Host "  config-claude-http/apply-config-claude-http - Claude Desktop via mcp-remote bridge para o container HTTP (:6335/mcp). Requer: npm install -g mcp-remote@0.18.3 (ou mais novo)"
 	@Write-Host "  apply-config-claude-code - registra workspace-qdrant no config do Claude CODE (%USERPROFILE%\.claude.json) que os CHIPS leem (NAO e o claude_desktop_config.json)"
 	@Write-Host "  apply-config-cursor - registra workspace-qdrant no config global do Cursor/Grok Build (%USERPROFILE%\.cursor\mcp.json)"
 	@Write-Host "  config-fastembed/apply-config-fastembed - mesma base, com Codex/Claude no fluxo FastEmbed local (http://localhost:55151)"

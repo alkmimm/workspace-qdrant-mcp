@@ -38,6 +38,7 @@ if ($ToolCsv -eq "(default)") {
 }
 $codexStartupTimeoutSec = [int]$mcpPublicConfig.codex.startup_timeout_sec
 $codexToolTimeoutSec = [int]$mcpPublicConfig.codex.tool_timeout_sec
+$mcpRemoteMinVersion = [string]$mcpPublicConfig.mcpRemote.min_version
 
 function Escape-TomlString([string]$Value) {
   # Use forward slashes in TOML strings so Windows paths do not need backslash escaping.
@@ -139,11 +140,30 @@ function Remove-CodexProjectTrustTables([string]$Config, [string[]]$ProjectPaths
   return $clean
 }
 
+# Recusa um mcp-remote que trava toda chamada depois que o servidor MCP reinicia.
+function Assert-McpRemoteVersion([string]$ProxyPath) {
+  $packageDir = Split-Path -Parent (Split-Path -Parent $ProxyPath)
+  $manifest = Join-Path $packageDir "package.json"
+  $installed = $null
+  if (Test-Path -LiteralPath $manifest) {
+    $installed = [string](Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
+  }
+  if (-not $installed) {
+    Write-Warning "Nao foi possivel ler a versao do mcp-remote em $manifest; a minima e $mcpRemoteMinVersion."
+    return
+  }
+  # [version] nao aceita sufixo de pre-release (0.18.3-beta.1).
+  if ([version]($installed -split "[-+]")[0] -lt [version]$mcpRemoteMinVersion) {
+    throw "mcp-remote $installed e antigo demais: ele nao se recupera quando o servidor MCP reinicia, e toda chamada seguinte trava. Atualize com: npm install -g mcp-remote@$mcpRemoteMinVersion e reabra o cliente."
+  }
+}
+
 function Resolve-McpRemoteProxyPath {
   if ($ClaudeMcpRemotePath) {
     if (-not (Test-Path -LiteralPath $ClaudeMcpRemotePath)) {
       throw "ClaudeMcpRemotePath nao existe: $ClaudeMcpRemotePath"
     }
+    Assert-McpRemoteVersion $ClaudeMcpRemotePath
     return ([System.IO.Path]::GetFullPath($ClaudeMcpRemotePath) -replace "\\", "/")
   }
 
@@ -157,6 +177,7 @@ function Resolve-McpRemoteProxyPath {
 
   $candidate = Join-Path $npmRoot "mcp-remote\dist\proxy.js"
   if (Test-Path -LiteralPath $candidate) {
+    Assert-McpRemoteVersion $candidate
     return ([System.IO.Path]::GetFullPath($candidate) -replace "\\", "/")
   }
 
@@ -178,9 +199,9 @@ function Json-ServerObject([string]$IndexPath) {
     $proxyPath = Resolve-McpRemoteProxyPath
     if (-not $proxyPath) {
       Write-Warning "mcp-remote nao encontrado em (npm root -g)\mcp-remote\dist\proxy.js"
-      Write-Warning "Instale com: npm install -g mcp-remote"
+      Write-Warning "Instale com: npm install -g mcp-remote@$mcpRemoteMinVersion"
       Write-Warning "Em redes com MITM SSL corporativo, uma instalacao one-shot:"
-      Write-Warning "  npm install -g mcp-remote --strict-ssl=false"
+      Write-Warning "  npm install -g mcp-remote@$mcpRemoteMinVersion --strict-ssl=false"
       Write-Warning "Ou aponte explicitamente com: -ClaudeMcpRemotePath '<abs-path>/dist/proxy.js'"
       throw "mcp-remote nao encontrado; instale antes de gerar a config Claude HTTP (ou use -ClaudeTransport stdio)."
     }

@@ -79,7 +79,7 @@ claude mcp add --transport http workspace-qdrant http://localhost:6335/mcp \
     "workspace-qdrant": {
       "command": "npx",
       "args": [
-        "mcp-remote",
+        "mcp-remote@0.18.3",
         "http://localhost:6335/mcp",
         "--header",
         "Authorization: Bearer <your-MCP_HTTP_TOKEN>"
@@ -88,6 +88,9 @@ claude mcp add --transport http workspace-qdrant http://localhost:6335/mcp \
   }
 }
 ```
+
+Use `mcp-remote` 0.18.3 or newer. Older releases (seen with 0.1.38) do not recover when the MCP server
+restarts: every later call hangs until the client's own timeout.
 
 See `templates/fork-kit/` for full config examples (Claude Desktop, Codex).
 

@@ -125,7 +125,7 @@ for full examples):
     "workspace-qdrant": {
       "command": "npx",
       "args": [
-        "mcp-remote",
+        "mcp-remote@0.18.3",
         "http://localhost:6335/mcp",
         "--header",
         "Authorization: Bearer <your-MCP_HTTP_TOKEN>"
@@ -134,6 +134,9 @@ for full examples):
   }
 }
 ```
+
+Use `mcp-remote` 0.18.3 or newer. Older releases (seen with 0.1.38) do not recover when the MCP server
+restarts: every later call hangs until the client's own timeout.
 
 ### Verify
 
