@@ -926,11 +926,14 @@ const handleGetClientConfigs: RouteHandler = async (_req, res) => {
   const token = process.env['MCP_HTTP_TOKEN'] ?? '';
   const mcpUrl = `http://localhost:${port}/mcp`;
 
+  // Pinned: a bare `npx mcp-remote` runs whatever copy is already installed, and
+  // old ones hang every call after a server restart (see mcpRemote in the JSON).
+  const mcpRemoteSpec = `mcp-remote@${mcpPublicConfig.mcpRemote.min_version}`;
   const claudeConfig = {
     mcpServers: {
       'workspace-qdrant': {
         command: 'npx',
-        args: ['mcp-remote', mcpUrl, '--header', `Authorization: Bearer ${token}`],
+        args: [mcpRemoteSpec, mcpUrl, '--header', `Authorization: Bearer ${token}`],
       },
     },
   };

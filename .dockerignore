@@ -32,6 +32,8 @@ docs/
 # (tests/admin/config-drift.test.ts) asserts it carries the canonical
 # enabled_tools line derived from mcp-public-config.json.
 !docs/fork-kit/02-clientes-claude-codex.md
+# ...and the quick start, whose mcp-remote version the same suite checks.
+!docs/quick-start.md
 research/
 
 # Test files
@@ -58,6 +60,8 @@ logs/
 # Markdown docs (not needed inside the image)
 *.md
 !src/**/*.md
+# Its mcp-remote version is checked by the mcp image's vitest gate.
+!README.md
 
 # Install/deploy scripts (runtime only)
 install.sh

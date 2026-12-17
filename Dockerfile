@@ -102,9 +102,15 @@ RUN cd src/typescript/mcp-server && npm run build
 # executing home), so it must gate the image, not sit in a Makefile target
 # nobody is forced to run. Placed before `npm prune` while devDependencies
 # (vitest) are still installed. The two tracked client-config mirrors are
-# copied in because the drift test asserts their enabled_tools line.
+# copied in because the drift test asserts their enabled_tools line. The rest
+# are the files that install or configure `mcp-remote`: the suite asserts they
+# all require the minimum version from mcp-public-config.json.
 COPY templates/fork-kit/codex_config.template.toml templates/fork-kit/codex_config.template.toml
 COPY docs/fork-kit/02-clientes-claude-codex.md docs/fork-kit/02-clientes-claude-codex.md
+COPY README.md Makefile.win ./
+COPY docs/quick-start.md docs/quick-start.md
+COPY scripts/register-mcp-client.py scripts/register-mcp-client.py
+COPY scripts/windows/gen-mcp-config.ps1 scripts/windows/gen-mcp-config.ps1
 RUN cd src/typescript/mcp-server && npm test
 
 # Keep only production dependencies in the runtime image.

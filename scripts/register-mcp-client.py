@@ -47,6 +47,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+PUBLIC_CONFIG = (
+    Path(__file__).resolve().parents[1]
+    / "src/typescript/mcp-server/src/constants/mcp-public-config.json"
+)
+
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 CLIENTS = {
@@ -128,11 +133,43 @@ def resolve_token(client: str, mode: str, var: str) -> str:
     return value
 
 
+def version_key(version: str) -> tuple[int, ...]:
+    """Numeric part of a version; a pre-release suffix is ignored."""
+    return tuple(int(n) for n in re.findall(r"\d+", re.split(r"[-+]", version)[0]))
+
+
+def mcp_remote_min_version() -> str:
+    config = json.loads(PUBLIC_CONFIG.read_text(encoding="utf-8"))
+    return config["mcpRemote"]["min_version"]
+
+
+def check_proxy_version(proxy: Path, minimum: str) -> None:
+    """Refuse a mcp-remote that hangs every call after the MCP server restarts."""
+    manifest = proxy.resolve().parents[1] / "package.json"
+    try:
+        version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        print(
+            f"warning: could not read the mcp-remote version from {manifest}; "
+            f"{minimum} or newer is required.",
+            file=sys.stderr,
+        )
+        return
+    if version_key(version) < version_key(minimum):
+        raise SystemExit(
+            f"mcp-remote {version} is too old: it does not recover when the MCP server "
+            f"restarts, and every later call hangs. Update it with "
+            f"`npm install -g mcp-remote@{minimum}`, then restart the client."
+        )
+
+
 def resolve_proxy(explicit: str) -> str:
+    minimum = mcp_remote_min_version()
     if explicit:
         path = Path(explicit)
         if not path.is_file():
             raise SystemExit(f"--mcp-remote-proxy not found: {path}")
+        check_proxy_version(path, minimum)
         return str(path).replace("\\", "/")
     root = ""
     try:
@@ -144,9 +181,10 @@ def resolve_proxy(explicit: str) -> str:
     if root:
         candidate = Path(root) / "mcp-remote" / "dist" / "proxy.js"
         if candidate.is_file():
+            check_proxy_version(candidate, minimum)
             return str(candidate).replace("\\", "/")
     raise SystemExit(
-        "mcp-remote proxy not found. Install it with `npm install -g mcp-remote`, "
+        f"mcp-remote proxy not found. Install it with `npm install -g mcp-remote@{minimum}`, "
         "or pass --mcp-remote-proxy <abs>/dist/proxy.js. "
         "(Or use --transport http, which needs no proxy.)"
     )
