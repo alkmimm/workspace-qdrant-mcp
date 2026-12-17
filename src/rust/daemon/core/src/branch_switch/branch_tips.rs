@@ -33,6 +33,9 @@
 //! branch's INDEXED tip once the queue has processed it: the trunk tip every
 //! fill-in diff compares against (see `indexed_tip`).
 //!
+//! Once per process the trunk's whole tip is compared with what it is tagged on
+//! (`tip_fill`): a file added by a move nobody saw is in neither set above.
+//!
 //! A trunk move also names, per path, the branches that inherit the trunk's
 //! current generation (`tip_heirs`): they read it through the trunk and take
 //! it over in the same write that moves the trunk's tag off.
@@ -50,6 +53,7 @@ use crate::queue_operations::QueueManager;
 use super::db;
 use super::indexed_tip;
 use super::tip_apply::{apply_plan, Target};
+use super::tip_fill::plan_off_runtime;
 use super::tip_heirs::{heir_candidates, plan_heirs, Heirs};
 use super::tip_stage::{stage_dir, sweep_stage};
 
@@ -150,6 +154,9 @@ pub struct BranchTipFollower {
     stage_root: PathBuf,
     /// The tip each (watch folder, branch) was last checked at.
     tips: HashMap<(String, String), String>,
+    /// The trunks whose whole tip this process has compared with the index
+    /// (`tip_fill`).
+    filled: HashSet<(String, String)>,
 }
 
 impl BranchTipFollower {
@@ -157,6 +164,7 @@ impl BranchTipFollower {
         Self {
             stage_root,
             tips: HashMap::new(),
+            filled: HashSet::new(),
         }
     }
 
@@ -190,6 +198,8 @@ impl BranchTipFollower {
         }
         self.tips
             .retain(|(watch_id, _), _| live_projects.contains(watch_id));
+        self.filled
+            .retain(|(watch_id, _)| live_projects.contains(watch_id));
         sweep_stage(pool, &self.stage_root, &staged_now).await;
         total
     }
@@ -245,7 +255,9 @@ impl BranchTipFollower {
                 // Its checkout follows it, or git no longer has it (the branch
                 // prune's business): check afresh if it comes back to us.
                 None => {
-                    self.tips.remove(&(watch_id.to_string(), branch.clone()));
+                    let key = (watch_id.to_string(), branch.clone());
+                    self.tips.remove(&key);
+                    self.filled.remove(&key);
                 }
             }
         }
@@ -273,7 +285,8 @@ impl BranchTipFollower {
         let tip_str = target.tip.to_string();
         let recorded = recorded_tip(io, p, branch).await;
         let previous = self.tips.get(&key).cloned().or(recorded);
-        if previous.as_deref() == Some(tip_str.as_str()) {
+        let filling = p.trunk.as_deref() == Some(branch) && !self.filled.contains(&key);
+        if !filling && previous.as_deref() == Some(tip_str.as_str()) {
             self.tips.insert(key, tip_str);
             return 0;
         }
@@ -288,13 +301,9 @@ impl BranchTipFollower {
             .as_deref()
             .and_then(|seen| git2::Oid::from_str(seen).ok())
             .or(target.first_from);
-        let repo_root = PathBuf::from(p.root);
-        let planned = tokio::task::spawn_blocking(move || {
-            plan_tip(&repo_root, target, moved_from, &hashes).map(|plan| (plan, hashes))
-        })
-        .await
-        .ok()
-        .flatten();
+        let root = PathBuf::from(p.root);
+        let fill = filling.then(|| io.allowed_extensions.clone());
+        let planned = plan_off_runtime(root, target, moved_from, hashes, fill).await;
         let Some((plan, hashes)) = planned else {
             debug!(
                 "branch tips: git could not answer for '{}' at {}",
@@ -304,6 +313,9 @@ impl BranchTipFollower {
         };
         if plan.reingest.is_empty() && plan.untag.is_empty() {
             record_tip(io, p, branch, &tip_str).await;
+            if filling {
+                self.filled.insert(key.clone());
+            }
             self.tips.insert(key, tip_str);
             return 0;
         }
@@ -328,6 +340,11 @@ impl BranchTipFollower {
         )
         .await;
         staged_now.insert(dir);
+        // Compared once, whatever the queue already held: an item that failed
+        // keeps its place there, and waiting for it would compare forever.
+        if filling && !applied.errored {
+            self.filled.insert(key.clone());
+        }
         // Not settled: the next pass plans this tip again (see `Applied`).
         if applied.settled {
             record_tip(io, p, branch, &tip_str).await;
@@ -335,22 +352,6 @@ impl BranchTipFollower {
         }
         applied.enqueued
     }
-}
-
-/// [`plan_branch`] at `target`'s tip from `moved_from`. A recorded tip git no
-/// longer has (a force-push then gc, a branch deleted and recreated) fails
-/// every plan from it: plan as on a first sighting instead of never again.
-fn plan_tip(
-    repo_root: &Path,
-    target: FollowTarget,
-    moved_from: Option<git2::Oid>,
-    hashes: &HashMap<String, Vec<String>>,
-) -> Option<TipPlan> {
-    plan_branch(repo_root, target.tip, moved_from, hashes).or_else(|| {
-        (moved_from != target.first_from)
-            .then(|| plan_branch(repo_root, target.tip, target.first_from, hashes))
-            .flatten()
-    })
 }
 
 /// The trunk hands each generation it leaves to the branches reading it; no

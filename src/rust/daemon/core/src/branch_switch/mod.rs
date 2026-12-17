@@ -18,6 +18,7 @@ mod handlers;
 pub mod indexed_tip;
 mod queue;
 mod tip_apply;
+mod tip_fill;
 mod tip_heirs;
 mod tip_stage;
 mod types;
