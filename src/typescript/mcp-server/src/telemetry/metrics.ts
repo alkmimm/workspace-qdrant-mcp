@@ -111,7 +111,6 @@ export const daemonFallback = new Counter({
 export const CACHE_NAMES = [
   'indexing_progress', // GetProjectStatus per tenant, 1.5 s (search-helpers)
   'index_staleness', // stale-index verdict per tenant, 60 s (index-staleness)
-  'project_detector', // cwd → project id, 5 min (project-detector)
   'branch_diff', // paths changed between two branch tips, 30 s (git-branch-diff)
   'branch_tip_count', // commits on a branch tip, 30 s (git-branch-diff)
   'default_branch', // repo trunk name, until restart (git-utils)

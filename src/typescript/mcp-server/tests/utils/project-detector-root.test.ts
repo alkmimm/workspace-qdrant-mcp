@@ -58,6 +58,18 @@ describe('ProjectDetector', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  /** Write a project row through a separate connection, as the daemon does,
+   *  leaving `stateManager` (the MCP server's own connection) open. */
+  function daemonRegisters(watchId: string, path: string, tenant: string): void {
+    const db = new Database(dbPath);
+    db.prepare(
+      `INSERT INTO watch_folders
+       (watch_id, path, collection, tenant_id, is_active, created_at, updated_at)
+       VALUES (?, ?, 'projects', ?, 1, datetime('now'), datetime('now'))`
+    ).run(watchId, path, tenant);
+    db.close();
+  }
+
   describe('findProjectRoot', () => {
     it('should find project root with .git directory', () => {
       // Create a project with .git
@@ -170,49 +182,67 @@ describe('ProjectDetector', () => {
       expect(info).toBeNull();
     });
 
-    it('should cache results', async () => {
-      const projectPath = join(tempDir, 'cached-project');
+    // Regression: a miss used to be cached for 5 minutes, so a cwd looked up
+    // before its project was registered (store type:"project", the CLI, another
+    // session) kept answering "Could not detect the project" afterwards.
+    it('finds a project registered after an earlier miss on the same path', async () => {
+      const projectPath = join(tempDir, 'registered-later');
       mkdirSync(projectPath);
+      const detector = new ProjectDetector({ stateManager });
 
-      // Register project
+      expect(await detector.getProjectInfo(projectPath)).toBeNull();
+
+      daemonRegisters('watch-late', projectPath, 'late12345678');
+
+      const info = await detector.getProjectInfo(projectPath);
+      expect(info?.projectId).toBe('late12345678');
+    });
+
+    it('resolves a subdirectory once its project is registered after a miss', async () => {
+      const projectPath = join(tempDir, 'registered-later-sub');
+      const subdir = join(projectPath, 'src', 'deep');
+      mkdirSync(subdir, { recursive: true });
+      const detector = new ProjectDetector({ stateManager });
+
+      expect(await detector.getProjectInfo(subdir)).toBeNull();
+
+      daemonRegisters('watch-late-sub', projectPath, 'latesub12345');
+
+      const info = await detector.getProjectInfo(subdir);
+      expect(info?.projectId).toBe('latesub12345');
+      expect(info?.projectPath).toBe(projectPath);
+    });
+
+    // A remembered miss also short-circuited waitForRegistration: the retry
+    // loop was never reached while the miss was fresh.
+    it('waitForRegistration reads the database even after an earlier miss', async () => {
+      const projectPath = join(tempDir, 'awaited-project');
+      mkdirSync(projectPath);
+      const detector = new ProjectDetector({ stateManager });
+
+      expect(await detector.getProjectInfo(projectPath)).toBeNull();
+
+      daemonRegisters('watch-awaited', projectPath, 'awaited12345');
+
+      const info = await detector.getProjectInfo(projectPath, true);
+      expect(info?.projectId).toBe('awaited12345');
+    });
+
+    it('reflects a changed tenant on the next call of the same detector', async () => {
+      const projectPath = join(tempDir, 'retenanted-project');
+      mkdirSync(projectPath);
+      daemonRegisters('watch-2', projectPath, 'first1234567');
+      const detector = new ProjectDetector({ stateManager });
+
+      expect((await detector.getProjectInfo(projectPath))?.projectId).toBe('first1234567');
+
       const db = new Database(dbPath);
-      db.prepare(
-        `
-        INSERT INTO watch_folders
-        (watch_id, path, collection, tenant_id, is_active, created_at, updated_at)
-        VALUES ('watch-2', ?, 'projects', 'cached123456', 1, datetime('now'), datetime('now'))
-      `
-      ).run(projectPath);
+      db.prepare(`UPDATE watch_folders SET tenant_id = 'modified1234' WHERE path = ?`).run(
+        projectPath
+      );
       db.close();
 
-      stateManager.close();
-      stateManager = new SqliteStateManager({ dbPath });
-      stateManager.initialize();
-
-      const detector = new ProjectDetector({ stateManager, cacheTtlMs: 60000 });
-
-      // First call - fetches from database
-      const info1 = await detector.getProjectInfo(projectPath);
-      expect(info1?.projectId).toBe('cached123456');
-
-      // Note: The cache stores projectId only, and subsequent calls still fetch
-      // the full info from database. What's cached is the projectId lookup result.
-      // The test was incorrect - let's verify the cache is populated and clears properly.
-
-      // Clear cache and verify we can get updated data with a new detector
-      detector.clearCacheForPath(projectPath);
-
-      // Update database
-      const db2 = new Database(dbPath);
-      db2.prepare(
-        `UPDATE watch_folders SET tenant_id = 'modified1234' WHERE path = ?`
-      ).run(projectPath);
-      db2.close();
-
-      // Create new detector to verify change
-      const detector2 = new ProjectDetector({ stateManager });
-      const info3 = await detector2.getProjectInfo(projectPath);
-      expect(info3?.projectId).toBe('modified1234');
+      expect((await detector.getProjectInfo(projectPath))?.projectId).toBe('modified1234');
     });
   });
 
