@@ -12,7 +12,6 @@ import { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import { canonicalizeHostPath } from '../clients/project-queries.js';
 import { getEffectiveCwd } from './request-context.js';
 import { linkedWorktreeOf } from './linked-worktrees.js';
-import { recordCacheLookup } from '../telemetry/metrics.js';
 
 // Project signature files/directories
 const PROJECT_MARKERS = [
@@ -31,23 +30,14 @@ const PROJECT_MARKERS = [
 // Maximum depth to search upward for project root
 const MAX_SEARCH_DEPTH = 20;
 
-// Cache TTL in milliseconds (5 minutes)
-const CACHE_TTL_MS = 5 * 60 * 1000;
-
 // Retry configuration for first search
 const INITIAL_RETRY_DELAY_MS = 100;
 const MAX_RETRIES = 5;
 const MAX_RETRY_DELAY_MS = 2000;
 
-interface CacheEntry {
-  projectId: string | null;
-  timestamp: number;
-}
-
 export interface ProjectDetectorConfig {
   stateManager?: SqliteStateManager;
   maxSearchDepth?: number;
-  cacheTtlMs?: number;
 }
 
 export interface ProjectInfo {
@@ -75,7 +65,15 @@ export interface GetProjectInfoOptions {
  * Project detector for MCP server
  *
  * Detects the current project and fetches its project_id from the daemon's
- * SQLite database. Uses caching to avoid repeated database queries.
+ * SQLite database.
+ *
+ * Every lookup reads `watch_folders` afresh — nothing is cached. A project can
+ * be registered at any moment by another process (`store(type:"project")` in
+ * another session, `workspace_index add_project`, the CLI, the admin API), so
+ * a remembered miss would keep answering "no project" for a path that now has
+ * one, and would also short-circuit the `waitForRegistration` retries. A hit
+ * cache saves nothing either: the lookup is one read of the small `projects`
+ * slice of `watch_folders`, and the full row has to be read anyway.
  *
  * Usage:
  * ```typescript
@@ -94,15 +92,10 @@ export interface GetProjectInfoOptions {
 export class ProjectDetector {
   private readonly stateManager: SqliteStateManager;
   private readonly maxSearchDepth: number;
-  private readonly cacheTtlMs: number;
-
-  // Cache: projectPath -> { projectId, timestamp }
-  private readonly cache = new Map<string, CacheEntry>();
 
   constructor(config: ProjectDetectorConfig = {}) {
     this.stateManager = config.stateManager ?? new SqliteStateManager();
     this.maxSearchDepth = config.maxSearchDepth ?? MAX_SEARCH_DEPTH;
-    this.cacheTtlMs = config.cacheTtlMs ?? CACHE_TTL_MS;
   }
 
   /**
@@ -185,8 +178,8 @@ export class ProjectDetector {
   }
 
   /**
-   * Normalize a host working directory for cross-namespace comparison and
-   * cache keying. Uses `posix.resolve` (NOT the platform `resolve`):
+   * Normalize a host working directory for cross-namespace comparison.
+   * Uses `posix.resolve` (NOT the platform `resolve`):
    * canonicalizeHostPath yields a POSIX-form path (e.g. `C:\…` → `/c/…`), and
    * on Windows the win32 `resolve` would re-mangle that back into `C:\c\…`.
    * POSIX semantics keep the result identical on every host, so the
@@ -198,8 +191,9 @@ export class ProjectDetector {
   }
 
   /**
-   * Path-based detection: cache lookup, then a longest-prefix match against
-   * the daemon's registered project paths. Returns null on miss.
+   * Path-based detection: a longest-prefix match against the daemon's
+   * registered project paths, read afresh on every call (see the class doc).
+   * Returns null on miss.
    */
   private async detectProjectByPath(
     projectPath: string,
@@ -209,18 +203,6 @@ export class ProjectDetector {
     // client on Windows sends a cwd like `C:\…`; see normalizeHostCwd for why
     // this must canonicalize and use posix.resolve rather than the platform one.
     const normalizedPath = this.normalizeHostCwd(projectPath);
-
-    // Check cache first
-    const cached = this.cache.get(normalizedPath);
-    const hit = cached !== undefined && Date.now() - cached.timestamp < this.cacheTtlMs;
-    recordCacheLookup('project_detector', hit);
-    if (hit) {
-      if (cached.projectId === null) {
-        return null;
-      }
-      // Fetch full info from database (cache only stores projectId)
-      return this.fetchProjectInfo(normalizedPath);
-    }
 
     // Initialize state manager if needed
     if (!this.stateManager.isConnected()) {
@@ -332,39 +314,14 @@ export class ProjectDetector {
   }
 
   /**
-   * Clear the cache
-   */
-  clearCache(): void {
-    this.cache.clear();
-  }
-
-  /**
-   * Clear cache entry for a specific path
-   */
-  clearCacheForPath(projectPath: string): void {
-    this.cache.delete(this.normalizeHostCwd(projectPath));
-  }
-
-  /**
    * Fetch project info from database
    */
   private fetchProjectInfo(projectPath: string): ProjectInfo | null {
     const result = this.stateManager.getProjectByPath(projectPath);
 
     if (result.status === 'degraded' || !result.data) {
-      // Cache the negative result
-      this.cache.set(projectPath, {
-        projectId: null,
-        timestamp: Date.now(),
-      });
       return null;
     }
-
-    // Cache the result
-    this.cache.set(projectPath, {
-      projectId: result.data.project_id,
-      timestamp: Date.now(),
-    });
 
     return {
       projectId: result.data.project_id,
