@@ -8,8 +8,10 @@
  * - Windows: %LOCALAPPDATA%\workspace-qdrant\logs\mcp-server.jsonl
  */
 
+import { inspect } from 'node:util';
+
 import pino from 'pino';
-import type { Logger, LoggerOptions } from 'pino';
+import type { DestinationStream, Logger, LoggerOptions } from 'pino';
 import { ensureLogDirectory, getMcpServerLogPath } from './paths.js';
 
 // Session ID for correlation across log entries
@@ -56,7 +58,7 @@ function buildRotatingFileLogger(options: LoggerOptions): Logger {
         limit: { count: rotationCount },
         mkdir: true,
       },
-    })
+    }) as DestinationStream
   );
 }
 
@@ -141,7 +143,8 @@ export function logError(msg: string, error?: unknown, context?: Record<string, 
     errorContext.error = error.message;
     errorContext.stack = error.stack;
   } else if (error !== undefined) {
-    errorContext.error = String(error);
+    // `String()` on a non-Error object logs "[object Object]".
+    errorContext.error = typeof error === 'string' ? error : inspect(error);
   }
 
   log.error(errorContext, msg);

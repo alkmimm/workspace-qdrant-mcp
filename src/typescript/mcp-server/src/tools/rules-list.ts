@@ -225,7 +225,7 @@ function buildListResponse(
   if (dropped > 0 && firstDropped) {
     response.budget_truncated = { dropped };
     response.next_cursor = firstDropped.id;
-  } else if (nextPageOffset !== null && nextPageOffset !== undefined) {
+  } else if (typeof nextPageOffset === 'string' || typeof nextPageOffset === 'number') {
     response.next_cursor = String(nextPageOffset);
   }
   if (summary) {

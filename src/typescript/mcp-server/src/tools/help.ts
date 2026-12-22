@@ -19,9 +19,10 @@ export interface HelpResult {
   hint?: string;
 }
 
-const TOPIC_INDEX: ReadonlyArray<{ topic: string; summary: string }> = HELP_TOPIC_IDS.map(
-  (id) => ({ topic: id, summary: HELP_TOPICS[id].summary })
-);
+const TOPIC_INDEX: ReadonlyArray<{ topic: string; summary: string }> = HELP_TOPIC_IDS.map((id) => ({
+  topic: id,
+  summary: HELP_TOPICS[id].summary,
+}));
 
 /** Every miss path returns the same shape: the index plus a corrective hint. */
 function indexResponse(success: boolean, hint: string): HelpResult {
@@ -31,8 +32,10 @@ function indexResponse(success: boolean, hint: string): HelpResult {
 export function handleHelp(args: Record<string, unknown> | undefined): HelpResult {
   const raw = args?.['topic'];
   // Normalize BEFORE the emptiness check so `topic: "  "` and `topic: ""`
-  // take the same (index) path, and a padded id still resolves.
-  const wanted = raw == null ? '' : String(raw).trim().toLowerCase();
+  // take the same (index) path, and a padded id still resolves. A non-string
+  // is rendered as JSON: `String({...})` would echo "[object Object]".
+  const asked = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+  const wanted = raw === undefined || raw === null ? '' : asked.trim().toLowerCase();
   if (wanted === '') {
     return indexResponse(true, 'Pass topic:"<id>" for the full chapter.');
   }
@@ -41,7 +44,7 @@ export function handleHelp(args: Record<string, unknown> | undefined): HelpResul
   if (!(HELP_TOPIC_IDS as ReadonlyArray<string>).includes(wanted)) {
     // Echo capped and JSON-escaped: the value is caller-supplied and lands in
     // model-visible text, so never reflect it unbounded or raw.
-    const echoed = JSON.stringify(String(raw).slice(0, 64));
+    const echoed = JSON.stringify(asked.slice(0, 64));
     return indexResponse(false, `Unknown topic ${echoed}. Pick an id from \`topics\`.`);
   }
   const match = HELP_TOPICS[wanted as keyof typeof HELP_TOPICS];

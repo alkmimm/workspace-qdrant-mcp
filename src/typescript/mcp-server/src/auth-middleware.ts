@@ -185,7 +185,7 @@ function applyCors(
   res: ServerResponse,
   corsOrigins: string[]
 ): { corsAllowed: boolean; handled: boolean } {
-  const origin = (req.headers['origin'] as string | undefined) ?? '';
+  const origin = req.headers['origin'] ?? '';
   const corsAllowed = corsOrigins.includes(origin);
   if (corsAllowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -215,7 +215,7 @@ function checkBearer(
   token: string | null,
   clientIp: string
 ): AuthDecision | null {
-  const presented = extractBearer(req.headers['authorization'] as string | undefined);
+  const presented = extractBearer(req.headers['authorization']);
   if (presented === null) {
     writeUnauthorized(res, 'Missing or malformed Authorization header');
     logDebug('HTTP auth rejected: missing bearer', { clientIp });

@@ -23,7 +23,7 @@
  * 2026-08-12, DOC-V2.
  *
  * But a caller GLOB must never be tested against the raw absolute path either:
- * globs float (`docs/**` → `**​/docs/**`), so a raw-absolute test matches host
+ * globs float (`docs/**` also matches at any depth), so a raw-absolute test matches host
  * ANCESTORS of the repo — a checkout under `~/docs/` would have every hit
  * dropped by `pathExclude: "docs/**"`. Hence {@link globCandidates}: the
  * repo-relative path, plus the repo-relative WORKTREE SUBPATH sliced from the

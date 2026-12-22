@@ -148,7 +148,7 @@ function walk(path: string, currentDepth: number, maxDepth: number, acc: WalkAcc
  * Going deeper without a more targeted strategy invites surprises.
  */
 export function scanForGitProjects(devRoot: string, maxDepth = 1): ScanResult {
-  const finishedAt = () => new Date().toISOString();
+  const finishedAt = (): string => new Date().toISOString();
   if (!devRoot || !existsSync(devRoot) || !isDirSafe(devRoot)) {
     return {
       root: devRoot,

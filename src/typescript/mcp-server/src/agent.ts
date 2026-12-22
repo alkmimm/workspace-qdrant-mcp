@@ -11,7 +11,6 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type {
   ClaudeAgentOptions,
   HookCallback,
-  HookMatcher,
   BaseHookInput,
 } from '@anthropic-ai/claude-agent-sdk';
 
@@ -97,8 +96,8 @@ function buildAgentOptions(): ClaudeAgentOptions {
 
   return {
     hooks: {
-      SessionStart: [{ hooks: [sessionStartHook] } as HookMatcher],
-      SessionEnd: [{ hooks: [sessionEndHook] } as HookMatcher],
+      SessionStart: [{ hooks: [sessionStartHook] }],
+      SessionEnd: [{ hooks: [sessionEndHook] }],
     },
     mcpServers: {
       'workspace-qdrant': {

@@ -41,6 +41,7 @@ vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
     connect: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
     setRequestHandler: vi.fn(),
+    getClientVersion: vi.fn(),
     onerror: null,
     onclose: null,
   })),

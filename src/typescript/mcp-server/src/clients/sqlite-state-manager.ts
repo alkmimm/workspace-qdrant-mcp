@@ -227,28 +227,40 @@ export class SqliteStateManager {
       return degraded;
     }
 
-    const watchWhere = tenantId ? 'WHERE tenant_id = @tenantId AND collection = @collection' : 'WHERE collection = @collection';
+    const watchWhere = tenantId
+      ? 'WHERE tenant_id = @tenantId AND collection = @collection'
+      : 'WHERE collection = @collection';
     const scopedWhere = tenantId ? 'WHERE tenant_id = @tenantId' : '';
     const trackedWhere = tenantId ? 'WHERE wf.tenant_id = @tenantId' : '';
     const params = tenantId ? { tenantId, collection: 'projects' } : { collection: 'projects' };
 
     try {
-      const watches = this.db.prepare(`
+      const watches = this.db
+        .prepare(
+          `
         SELECT tenant_id, path, collection, is_active, is_paused, last_scan
         FROM watch_folders
         ${watchWhere}
         ORDER BY path
-      `).all(params) as StateBranchCoverage['watches'];
+      `
+        )
+        .all(params) as StateBranchCoverage['watches'];
 
-      const queue = this.db.prepare(`
+      const queue = this.db
+        .prepare(
+          `
         SELECT tenant_id, COALESCE(branch, '(none)') AS branch, status, item_type, op, COUNT(*) AS count
         FROM unified_queue
         ${scopedWhere}
         GROUP BY tenant_id, branch, status, item_type, op
         ORDER BY tenant_id, branch, status, item_type, op
-      `).all(tenantId ? { tenantId } : {}) as StateBranchCoverage['queue'];
+      `
+        )
+        .all(tenantId ? { tenantId } : {}) as StateBranchCoverage['queue'];
 
-      const tracked = this.db.prepare(`
+      const tracked = this.db
+        .prepare(
+          `
         SELECT
           wf.tenant_id,
           COALESCE(NULLIF(j.value, ''), '(none)') AS branch,
@@ -260,7 +272,9 @@ export class SqliteStateManager {
         ${trackedWhere}
         GROUP BY wf.tenant_id, branch
         ORDER BY wf.tenant_id, branch
-      `).all(tenantId ? { tenantId } : {}) as StateBranchCoverage['tracked'];
+      `
+        )
+        .all(tenantId ? { tenantId } : {}) as StateBranchCoverage['tracked'];
 
       return { data: { watches, queue, tracked }, status: 'ok' };
     } catch (error) {
@@ -275,19 +289,19 @@ export class SqliteStateManager {
 
   // ── Project queries (delegated) ───────────────────────────────────────
 
-  getProjectByPath(projectPath: string) {
+  getProjectByPath(projectPath: string): ReturnType<typeof projectQueries.getProjectByPath> {
     return projectQueries.getProjectByPath(this.db, projectPath);
   }
 
-  getProjectById(projectId: string) {
+  getProjectById(projectId: string): ReturnType<typeof projectQueries.getProjectById> {
     return projectQueries.getProjectById(this.db, projectId);
   }
 
-  listActiveProjects() {
+  listActiveProjects(): ReturnType<typeof projectQueries.listActiveProjects> {
     return projectQueries.listActiveProjects(this.db);
   }
 
-  listAllProjects() {
+  listAllProjects(): ReturnType<typeof projectQueries.listAllProjects> {
     return projectQueries.listAllProjects(this.db);
   }
 
@@ -310,33 +324,53 @@ export class SqliteStateManager {
 
   // ── Tag/basket queries (delegated) ────────────────────────────────────
 
-  getMatchingTags(query: string, collection: string, tenantId?: string) {
+  getMatchingTags(
+    query: string,
+    collection: string,
+    tenantId?: string
+  ): ReturnType<typeof tagQueries.getMatchingTags> {
     return tagQueries.getMatchingTags(this.db, query, collection, tenantId);
   }
 
-  getKeywordBasketsForTags(tagIds: number[]) {
+  getKeywordBasketsForTags(
+    tagIds: number[]
+  ): ReturnType<typeof tagQueries.getKeywordBasketsForTags> {
     return tagQueries.getKeywordBasketsForTags(this.db, tagIds);
   }
 
-  listTags(collection: string, tenantId?: string, limit = 50) {
+  listTags(
+    collection: string,
+    tenantId?: string,
+    limit = 50
+  ): ReturnType<typeof tagQueries.listTags> {
     return tagQueries.listTags(this.db, collection, tenantId, limit);
   }
 
-  getTagHierarchy(collection: string, tenantId?: string) {
+  getTagHierarchy(
+    collection: string,
+    tenantId?: string
+  ): ReturnType<typeof tagQueries.getTagHierarchy> {
     return tagQueries.getTagHierarchy(this.db, collection, tenantId);
   }
 
   // ── Instance-aware queries (delegated) ────────────────────────────────
 
-  getWatchFolderIdByTenantId(tenantId: string) {
+  getWatchFolderIdByTenantId(
+    tenantId: string
+  ): ReturnType<typeof instanceQueries.getWatchFolderIdByTenantId> {
     return instanceQueries.getWatchFolderIdByTenantId(this.db, tenantId);
   }
 
-  countCloneInstancesByTenantId(tenantId: string) {
+  countCloneInstancesByTenantId(
+    tenantId: string
+  ): ReturnType<typeof instanceQueries.countCloneInstancesByTenantId> {
     return instanceQueries.countCloneInstancesByTenantId(this.db, tenantId);
   }
 
-  getActiveBasePoints(watchFolderId: string, includeSubmodules = false) {
+  getActiveBasePoints(
+    watchFolderId: string,
+    includeSubmodules = false
+  ): ReturnType<typeof instanceQueries.getActiveBasePoints> {
     return instanceQueries.getActiveBasePoints(this.db, watchFolderId, includeSubmodules);
   }
 
@@ -350,7 +384,12 @@ export class SqliteStateManager {
     rulesMirrorQueries.deleteRulesMirror(this.daemonClient, ruleId);
   }
 
-  listRulesMirror(scope?: string, tenantId?: string, limit = 50, includeGlobal = false) {
+  listRulesMirror(
+    scope?: string,
+    tenantId?: string,
+    limit = 50,
+    includeGlobal = false
+  ): ReturnType<typeof rulesMirrorQueries.listRulesMirror> {
     return rulesMirrorQueries.listRulesMirror(this.db, scope, tenantId, limit, includeGlobal);
   }
 
@@ -364,17 +403,24 @@ export class SqliteStateManager {
     scratchpadMirrorQueries.deleteScratchpadMirror(this.daemonClient, scratchpadId);
   }
 
-  listScratchpadMirror(tenantId?: string, limit = 100) {
+  listScratchpadMirror(
+    tenantId?: string,
+    limit = 100
+  ): ReturnType<typeof scratchpadMirrorQueries.listScratchpadMirror> {
     return scratchpadMirrorQueries.listScratchpadMirror(this.db, tenantId, limit);
   }
 
   // ── Tracked files (delegated) ──────────────────────────────────────────
 
-  listTrackedFiles(options: trackedFilesQueries.ListTrackedFilesOptions) {
+  listTrackedFiles(
+    options: trackedFilesQueries.ListTrackedFilesOptions
+  ): ReturnType<typeof trackedFilesQueries.listTrackedFiles> {
     return trackedFilesQueries.listTrackedFiles(this.db, options);
   }
 
-  countTrackedFiles(options: Omit<trackedFilesQueries.ListTrackedFilesOptions, 'limit'>) {
+  countTrackedFiles(
+    options: Omit<trackedFilesQueries.ListTrackedFilesOptions, 'limit'>
+  ): ReturnType<typeof trackedFilesQueries.countTrackedFiles> {
     return trackedFilesQueries.countTrackedFiles(this.db, options);
   }
 
@@ -392,7 +438,12 @@ export class SqliteStateManager {
     branch: string,
     relativePaths: readonly string[]
   ): Set<string> {
-    return trackedFilesQueries.getPathsTrackedOnBranch(this.db, watchFolderId, branch, relativePaths);
+    return trackedFilesQueries.getPathsTrackedOnBranch(
+      this.db,
+      watchFolderId,
+      branch,
+      relativePaths
+    );
   }
 
   /** Distinct tracked paths per branch, largest first (best-effort). */
@@ -427,15 +478,19 @@ export class SqliteStateManager {
     return trackedFilesQueries.getIsTestByFilePaths(this.db, watchFolderId, filePaths);
   }
 
-  listChunkCandidates(options: trackedFilesQueries.ListChunkCandidatesOptions) {
+  listChunkCandidates(
+    options: trackedFilesQueries.ListChunkCandidatesOptions
+  ): ReturnType<typeof trackedFilesQueries.listChunkCandidates> {
     return trackedFilesQueries.listChunkCandidates(this.db, options);
   }
 
-  listSubmodules(watchFolderId: string) {
+  listSubmodules(watchFolderId: string): ReturnType<typeof trackedFilesQueries.listSubmodules> {
     return trackedFilesQueries.listSubmodules(this.db, watchFolderId);
   }
 
-  listProjectComponents(watchFolderId: string) {
+  listProjectComponents(
+    watchFolderId: string
+  ): ReturnType<typeof trackedFilesQueries.listProjectComponents> {
     return trackedFilesQueries.listProjectComponents(this.db, watchFolderId);
   }
 }

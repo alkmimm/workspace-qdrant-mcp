@@ -90,11 +90,11 @@ export class HealthMonitor {
     }
 
     // Perform initial check immediately
-    this.performHealthCheck();
+    void this.performHealthCheck();
 
     // Schedule periodic checks
     this.intervalId = setInterval(() => {
-      this.performHealthCheck();
+      void this.performHealthCheck();
     }, this.checkIntervalMs);
   }
 

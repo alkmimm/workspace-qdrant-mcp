@@ -139,7 +139,7 @@ async function withOpEvent(
     tool: 'mcp_qdrant',
     op,
     queryText: typeof action === 'string' ? action : undefined,
-    projectId: typeof args?.['projectId'] === 'string' ? (args['projectId'] as string) : undefined,
+    projectId: typeof args?.['projectId'] === 'string' ? args['projectId'] : undefined,
   });
   try {
     const result = await run();
@@ -321,7 +321,7 @@ async function routeToolInner(
       };
       // Per-branch coverage: the queue can read "complete" while a branch's
       // content is missing from the index. Index counts + git tips.
-      const branchCoverage = (tenantId: string) =>
+      const branchCoverage = (tenantId: string): ReturnType<typeof probeBranchCoverage> =>
         probeBranchCoverage(components.stateManager, tenantId);
       return handleWorkspaceIndex(
         args,
@@ -349,7 +349,7 @@ export async function dispatchToolCall(
   const startTime = Date.now();
 
   if (!LOCAL_TOOLS.has(toolName)) {
-    sendHeartbeat(sessionState, components.daemonClient);
+    void sendHeartbeat(sessionState, components.daemonClient);
 
     // Refresh cached git state (branch + worktree flag) if stale. Cheap inside
     // the TTL window; ~3ms `git` invocation outside it.
@@ -368,7 +368,7 @@ export async function dispatchToolCall(
     );
   }
 
-  if (!KNOWN_TOOLS.includes(toolName as (typeof KNOWN_TOOLS)[number])) {
+  if (!KNOWN_TOOLS.includes(toolName)) {
     logToolCall(toolName, Date.now() - startTime, false, { error: 'Unknown tool' });
     return { content: [{ type: 'text', text: `Unknown tool: ${toolName}` }], isError: true };
   }

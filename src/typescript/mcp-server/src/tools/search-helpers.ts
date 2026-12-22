@@ -307,16 +307,12 @@ export function logSearchEventPre(
     fileType?: string | undefined;
     libraryName?: string | undefined;
     tag?: string | undefined;
+    pathGlob?: string | undefined;
+    pathExclude?: string | undefined;
+    excludeTests?: boolean | undefined;
     actor?: string | undefined;
   }
 ): void {
-  const filters: Record<string, unknown> = {};
-  if (opts.collection) filters.collection = opts.collection;
-  if (opts.scope !== 'project') filters.scope = opts.scope;
-  if (opts.branch) filters.branch = opts.branch;
-  if (opts.fileType) filters.file_type = opts.fileType;
-  if (opts.libraryName) filters.library_name = opts.libraryName;
-  if (opts.tag) filters.tag = opts.tag;
   stateManager.logSearchEvent({
     id: eventId,
     projectId,
@@ -324,7 +320,17 @@ export function logSearchEventPre(
     tool: 'mcp_qdrant',
     op: 'search',
     queryText: query,
-    filters: Object.keys(filters).length > 0 ? JSON.stringify(filters) : undefined,
+    filters: {
+      collection: opts.collection || undefined,
+      scope: opts.scope !== 'project' ? opts.scope : undefined,
+      branch: opts.branch || undefined,
+      file_type: opts.fileType || undefined,
+      library_name: opts.libraryName || undefined,
+      tag: opts.tag || undefined,
+      path_glob: opts.pathGlob,
+      path_exclude: opts.pathExclude,
+      exclude_tests: opts.excludeTests ? true : undefined,
+    },
     topK: limit,
   });
 }
@@ -1311,7 +1317,7 @@ export async function finalizeResults(
   // Drop the base-branch copy for any path the caller's branch already answered,
   // BEFORE fusion, so the stale generation cannot win on score and cannot shape
   // the ranking either. Same precedence `list` and the FTS lanes apply.
-  const resultPath = (r: SearchResult) =>
+  const resultPath = (r: SearchResult): string | undefined =>
     (r.metadata['relative_path'] ?? r.metadata['file_path']) as string | undefined;
   // Then the trunk-only entries that survive must be ones whose trunk copy IS
   // the branch's copy — not changed between the tips, not held by the branch

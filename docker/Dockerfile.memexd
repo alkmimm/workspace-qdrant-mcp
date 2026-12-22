@@ -257,8 +257,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 # Migration-correctness tests DO run here (exception to the no-cargo-test rule
 # above). The 2026-07-15 v48 incident shipped a migration whose unit tests
-# existed but executed in NO gate — this fork has GitHub Actions disabled, so
-# "CI runs the suite" never happens here. The schema_version suite is hermetic
+# existed but executed in NO gate — a deploy of this fork never reads a GitHub
+# result, so "CI runs the suite" does not protect it. The schema_version suite is hermetic
 # (in-memory SQLite / tempdir, no FTS5 trigram or timing dependence), fast,
 # and guards the one class of change that can crash-loop the daemon at startup.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -348,8 +348,8 @@ filter matches nothing (the v48 lesson, 30 lines above)"; exit 1; }
 # The reembed pipeline's search.db clear runs here — the FIRST gated test from
 # the `workspace-qdrant-grpc` package. `flush_clears_search_db_for_watch_folder_tenants`
 # already covered this path and already failed, but nothing ever executed it:
-# every filter above is `-p workspace-qdrant-core`, and this fork has GitHub
-# Actions disabled, so the grpc package had no gate at all. It guards the repair
+# every filter above is `-p workspace-qdrant-core`, and the GitHub `CI` workflow
+# excludes the grpc package, so it had no gate at all. It guards the repair
 # lever the whole index depends on — a broken clear makes a reembed report success
 # while leaving the text index stale.
 #
@@ -1559,8 +1559,8 @@ bump this count."; exit 1; }
 # its /static-checks.ok marker), so BuildKit must build it and `make redeploy`
 # cannot succeed while any of these fails. That distinction is the whole point:
 # a stage nothing references is silently skipped, which is how these checks came
-# to run nowhere at all — they lived only in .github/workflows/, and GitHub
-# Actions are disabled on this fork.
+# to run nowhere at all — they lived only in .github/workflows/, which no deploy
+# of this fork waits for.
 #
 # Only checks that need no dependency compilation belong here; they add seconds,
 # not minutes. The expensive compile-based gates (clippy, cargo test) stay in

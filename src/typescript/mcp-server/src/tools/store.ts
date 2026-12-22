@@ -54,9 +54,8 @@ export interface StoreResponse {
   queue_id?: string;
 }
 
-export interface StoreToolConfig {
-  // No configuration needed
-}
+/** No configuration needed. */
+export type StoreToolConfig = Record<string, never>;
 
 /**
  * Store tool for content storage to libraries collection

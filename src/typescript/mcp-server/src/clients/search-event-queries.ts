@@ -7,6 +7,7 @@
 
 import type { DaemonClient } from './daemon-client.js';
 import { currentSessionId, effectivenessTracker } from './effectiveness-signals.js';
+import { currentMcpClient } from '../utils/mcp-client.js';
 
 /** Ops that carry a user query and participate in effectiveness tracking.
  *  All three get followup lineage via parent_event_id; the stored `op` is
@@ -49,6 +50,29 @@ function afterInsert(eventId: string, send: () => void): void {
   void pending.then(send, send);
 }
 
+/** Longest filter value stored: enough to tell globs apart, not to bloat the row. */
+const MAX_FILTER_VALUE_CHARS = 200;
+
+/** What a call narrowed by. An `undefined` value means "not passed" and is dropped. */
+export type SearchEventFilters = Record<string, string | number | boolean | undefined>;
+
+/**
+ * Encode the `filters` column, adding the client that made the call.
+ *
+ * `client` lives here and not in `actor`: `actor` answers "agent or benchmark"
+ * (its CHECK admits only claude/user/daemon, and every dashboard selects agent
+ * traffic with `actor='claude'`), so each agent client is recorded as 'claude'
+ * there and told apart here.
+ */
+function encodeFilters(filters: SearchEventFilters | undefined): string | undefined {
+  const encoded: SearchEventFilters = {};
+  for (const [key, value] of Object.entries({ ...filters, client: currentMcpClient() })) {
+    if (value === undefined) continue;
+    encoded[key] = typeof value === 'string' ? value.slice(0, MAX_FILTER_VALUE_CHARS) : value;
+  }
+  return Object.keys(encoded).length > 0 ? JSON.stringify(encoded) : undefined;
+}
+
 export interface SearchEventInput {
   id: string;
   sessionId?: string | undefined;
@@ -57,7 +81,7 @@ export interface SearchEventInput {
   tool: string;
   op: string;
   queryText?: string | undefined;
-  filters?: string | undefined;
+  filters?: SearchEventFilters | undefined;
   topK?: number | undefined;
   resultCount?: number | undefined;
   latencyMs?: number | undefined;
@@ -148,7 +172,8 @@ export function logSearchEvent(daemonClient: DaemonClient | null, event: SearchE
   request.session_id = sessionId;
   if (event.projectId !== undefined) request.project_id = event.projectId;
   if (event.queryText !== undefined) request.query_text = event.queryText;
-  if (event.filters !== undefined) request.filters = event.filters;
+  const filters = encodeFilters(event.filters);
+  if (filters !== undefined) request.filters = filters;
   if (event.topK !== undefined) request.top_k = event.topK;
   if (event.resultCount !== undefined) request.result_count = event.resultCount;
   if (event.latencyMs !== undefined) request.latency_ms = event.latencyMs;

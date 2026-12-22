@@ -685,7 +685,7 @@ function dispatchTsAction(
   projectDetector: ProjectDetector | undefined,
   probeQdrantPointCount?: (tenantId: string) => Promise<number | null>,
   branchCoverage?: BranchCoverageProbe
-): unknown | Promise<unknown> {
+): unknown {
   const registryPath = stringArg(args, 'registryPath') ?? defaultRegistryPath(repoDir);
   const base: BaseArgs = { registryPath };
   const projectSel = projectSelectorFromArgs(args);

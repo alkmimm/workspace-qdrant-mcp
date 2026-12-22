@@ -115,7 +115,7 @@ export class DaemonClientSystem extends DaemonClientBase {
               reject(decodePercentEncodedGrpcMessage(err));
               return;
             }
-            grpcUnaryWithTimeout<{}, HealthCheckResponse>(
+            grpcUnaryWithTimeout<Record<string, never>, HealthCheckResponse>(
               this.systemClient,
               'health',
               {},

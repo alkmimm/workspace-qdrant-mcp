@@ -109,7 +109,7 @@ export function formatRulesForPrompt(rules: Rule[]): string {
     '',
   ];
 
-  const formatSection = (title: string, sectionRules: Rule[]) => {
+  const formatSection = (title: string, sectionRules: Rule[]): void => {
     if (sectionRules.length === 0) return;
     lines.push(`## ${title}`, '');
     sectionRules.forEach((rule, index) => {

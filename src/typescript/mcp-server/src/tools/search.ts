@@ -219,6 +219,9 @@ export class SearchTool {
       fileType: options.fileType,
       libraryName: options.libraryName,
       tag: options.tag,
+      pathGlob: options.pathGlob,
+      pathExclude: options.pathExclude,
+      excludeTests: options.excludeTests,
       actor: options.telemetryActor,
     });
     return {

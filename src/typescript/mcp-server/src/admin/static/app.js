@@ -492,7 +492,7 @@ els.loginForm.addEventListener('submit', async (e) => {
 els.settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const next = await api('/admin/api/settings', {
+    await api('/admin/api/settings', {
       method: 'PUT',
       body: {
         devRoot: els.devRootInput.value.trim(),
@@ -839,7 +839,7 @@ els.ruleForm?.addEventListener('submit', async (e) => {
   const editing = !!rulesEditingLabel;
   els.ruleSubmitBtn.disabled = true;
   try {
-    const result = await api('/admin/api/rules', { method: editing ? 'PUT' : 'POST', body });
+    await api('/admin/api/rules', { method: editing ? 'PUT' : 'POST', body });
     toast(editing ? `Updated rule ${body.label}` : `Added rule ${body.label}`);
     resetRuleForm();
     loadRules();

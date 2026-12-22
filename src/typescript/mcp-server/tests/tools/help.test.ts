@@ -86,7 +86,7 @@ describe('handleHelp', () => {
   it('returns success:false plus the index on any unknown topic value', () => {
     for (const topic of ['no-such-topic', 42, true, { nested: 1 }]) {
       const result = handleHelp({ topic });
-      expect(result.success, `topic ${String(topic)}`).toBe(false);
+      expect(result.success, `topic ${JSON.stringify(topic)}`).toBe(false);
       expect(result.topics?.map((t) => t.topic)).toEqual([...HELP_TOPIC_IDS]);
       expect(result.hint).toContain('Unknown topic');
     }

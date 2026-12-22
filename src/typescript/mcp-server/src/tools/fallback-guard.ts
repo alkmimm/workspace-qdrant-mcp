@@ -180,7 +180,7 @@ export function createFallbackGuard(params: {
   return new FallbackGuard(branch, fallbackBranch, projectRoot, {
     // Best-effort like every annotation lookup on the read path: an index that
     // cannot answer leaves the git rule in charge rather than failing the read.
-    trackedOnBranch: (paths) => {
+    trackedOnBranch: (paths): ReadonlySet<string> => {
       if (!watchFolderId || typeof stateManager?.getPathsTrackedOnBranch !== 'function') {
         return new Set<string>();
       }

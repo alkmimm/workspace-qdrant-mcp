@@ -180,7 +180,7 @@ export function graphCoverageHint(scope: GraphScopeProto | undefined): string | 
  */
 function stripOneofMarkers<T>(value: T): T {
   if (Array.isArray(value)) {
-    return value.map((v) => stripOneofMarkers(v)) as unknown as T;
+    return value.map((v: unknown) => stripOneofMarkers(v)) as unknown as T;
   }
   if (value === null || typeof value !== 'object') return value;
   const out: Record<string, unknown> = {};

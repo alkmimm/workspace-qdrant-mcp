@@ -121,7 +121,7 @@ export class QueryTranslator {
     this.endpoint = `${options.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`;
     this.model = options.model;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+    this.fetchImpl = options.fetchImpl ?? ((url, init): Promise<Response> => fetch(url, init));
   }
 
   /** Full endpoint URL (for logs/labels). */
@@ -172,7 +172,7 @@ export class QueryTranslator {
       return sanitizeTranslation(raw, trimmed);
     } catch (error) {
       // Includes the AbortError from the timeout — all equally "no translation".
-      logDebug(`Query translation error: ${error instanceof Error ? error.message : error}`);
+      logDebug(`Query translation error: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     } finally {
       clearTimeout(timer);

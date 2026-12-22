@@ -45,6 +45,7 @@ import type { McpHttpServerHandle } from './mcp-http-server.js';
 import type { AuthConfig } from './auth-middleware.js';
 import { loadAuthConfig, requireAuth } from './auth-middleware.js';
 
+import { runAsMcpClient } from './utils/mcp-client.js';
 import { buildServerComponents } from './server-factory.js';
 import type { ServerComponents } from './server-factory.js';
 import {
@@ -165,11 +166,8 @@ export class WorkspaceQdrantMcpServer {
           isError: true,
         };
       }
-      return this.handleToolCall(
-        request.params.name,
-        request.params.arguments,
-        components,
-        sessionState
+      return runAsMcpClient(server.getClientVersion()?.name, () =>
+        this.handleToolCall(request.params.name, request.params.arguments, components, sessionState)
       );
     });
 
@@ -203,7 +201,7 @@ export class WorkspaceQdrantMcpServer {
     //   header > body `cwd` > session sticky cwd > WQM_DEFAULT_HOST_CWD > process.cwd().
     const { bind, sticky, bindSource } = resolveStickyCwd({
       headerCwd: getRequestContext()?.hostCwd,
-      bodyCwd: typeof args?.['cwd'] === 'string' ? (args['cwd'] as string) : undefined,
+      bodyCwd: typeof args?.['cwd'] === 'string' ? args['cwd'] : undefined,
       stickyCwd: sessionState.lastHostCwd,
     });
     if (sticky) sessionState.lastHostCwd = sticky;
@@ -418,19 +416,19 @@ export class WorkspaceQdrantMcpServer {
     return this.server;
   }
 
-  getDaemonClient() {
+  getDaemonClient(): ServerComponents['daemonClient'] {
     return this.components.daemonClient;
   }
 
-  getStateManager() {
+  getStateManager(): ServerComponents['stateManager'] {
     return this.components.stateManager;
   }
 
-  getProjectDetector() {
+  getProjectDetector(): ServerComponents['projectDetector'] {
     return this.components.projectDetector;
   }
 
-  getHealthMonitor() {
+  getHealthMonitor(): ServerComponents['healthMonitor'] {
     return this.components.healthMonitor;
   }
 }
