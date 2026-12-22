@@ -9,20 +9,26 @@ import { classifyQueryLanguage } from '../../src/utils/query-language.js';
 
 describe('classifyQueryLanguage', () => {
   it('routes Portuguese questions through translation', () => {
-    const verdict = classifyQueryLanguage('Onde a fila aplica retry e backoff para itens que falharam?');
+    const verdict = classifyQueryLanguage(
+      'Onde a fila aplica retry e backoff para itens que falharam?'
+    );
     expect(verdict.isLikelyNonEnglish).toBe(true);
   });
 
   it('catches Portuguese carrying no diacritic at all', () => {
     // No accented character anywhere — the function-word floor has to carry it.
-    const verdict = classifyQueryLanguage('Onde a fila aplica retry e backoff para itens que falharam?');
+    const verdict = classifyQueryLanguage(
+      'Onde a fila aplica retry e backoff para itens que falharam?'
+    );
     expect(verdict.hasDiacritic).toBe(false);
     expect(verdict.romanceWords).toBeGreaterThanOrEqual(2);
     expect(verdict.isLikelyNonEnglish).toBe(true);
   });
 
   it('keeps English questions on the English path', () => {
-    const verdict = classifyQueryLanguage('Where does the queue apply retry and backoff for failed items?');
+    const verdict = classifyQueryLanguage(
+      'Where does the queue apply retry and backoff for failed items?'
+    );
     expect(verdict.isLikelyNonEnglish).toBe(false);
   });
 
@@ -54,7 +60,9 @@ describe('classifyQueryLanguage', () => {
     // Only `onde` is a function word here; `usando` (-ando) has to carry it
     // past the floor. Caught by the dataset acceptance test below, not by any
     // hand-picked case.
-    const verdict = classifyQueryLanguage('Onde o daemon gera embeddings densos usando FastEmbed ONNX?');
+    const verdict = classifyQueryLanguage(
+      'Onde o daemon gera embeddings densos usando FastEmbed ONNX?'
+    );
     expect(verdict.isLikelyNonEnglish).toBe(true);
     expect(verdict.romanceWords).toBeGreaterThanOrEqual(2);
   });
@@ -63,6 +71,42 @@ describe('classifyQueryLanguage', () => {
     // The 4-char prefix guard is what stops "and"/"end"/"undo"-shaped tokens.
     for (const q of ['undo the last write', 'append and end the batch']) {
       expect(classifyQueryLanguage(q).isLikelyNonEnglish).toBe(false);
+    }
+  });
+
+  it('catches Portuguese typed without accents and without question words', () => {
+    // The shape of real queries that went out untranslated (2026-12-21).
+    for (const q of [
+      'validacao de pedido alerta regra',
+      'tela de cadastro de livros do bibliotecario',
+      'cadastro de tipo de pagamento entregador',
+      'regras de desconto checkout backend',
+    ]) {
+      expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(true);
+    }
+  });
+
+  it('does not read function words out of code-shaped tokens', () => {
+    // da+de from a commit hash, `com` from domains, `in` from an identifier.
+    for (const q of [
+      'QA da417de9bb02 test fixture recovery',
+      'c01.clientes.example.com.br per domain branding',
+      'demo onboarding seed vendas@example.com admin@example.com',
+      'cadastroFornecedora txtNomeFornecedora success alert',
+    ]) {
+      expect(classifyQueryLanguage(q).romanceWords, q).toBe(0);
+    }
+    const mixed = classifyQueryLanguage('carrega pedido pelo codigo do entregador in_03_rules');
+    expect(mixed.englishWords).toBe(1); // `do`, not the `in` of the identifier
+  });
+
+  it('leaves English alone where it brushes the new words and endings', () => {
+    for (const q of [
+      'scenario runner for the payment vendor',
+      'corridor detection de facto standard',
+      'client registration form validation',
+    ]) {
+      expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(false);
     }
   });
 
