@@ -23,7 +23,7 @@ export const scratchpadToolDefinition = {
       id: {
         type: 'string',
         description:
-          'For update/delete: the point id of the note to target (the `id` from `scratchpad list` or a search hit). Alternative to `content`. Ids are content-derived — a prior update changes the note\'s id.',
+          "For update/delete: the point id of the note to target (the `id` from `scratchpad list` or a search hit). Alternative to `content`. Ids are content-derived — a prior update changes the note's id.",
       },
       content: {
         type: 'string',
@@ -36,12 +36,12 @@ export const scratchpadToolDefinition = {
       },
       title: {
         type: 'string',
-        description: 'For update: the new title (optional).',
+        description: 'For update: the new title. Omit to keep the current one.',
       },
       tags: {
         type: 'array',
         items: { type: 'string' },
-        description: 'For update: the new tags (optional).',
+        description: 'For update: the new tags. Omit to keep the current ones; [] clears them.',
       },
       projectId: {
         type: 'string',

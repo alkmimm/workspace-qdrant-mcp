@@ -57,9 +57,9 @@ export interface ScratchpadOptions {
   id?: string;
   /** Replacement text (update only). */
   newContent?: string;
-  /** New title (update only). */
+  /** New title (update only). Omitted: the note keeps its own; `""` clears it. */
   title?: string;
-  /** New tags (update only). */
+  /** New tags (update only). Omitted: the note keeps its own; `[]` clears them. */
   tags?: string[];
   /** Tenant the note belongs to (takes precedence over cwd). */
   projectId?: string;
@@ -139,6 +139,27 @@ export interface ScratchpadToolConfig {
   qdrantTimeout?: number;
 }
 
+/** The part of a note an update must carry over. */
+interface NoteMetadata {
+  title?: string;
+  tags: string[];
+}
+
+function noteMetadata(payload: Record<string, unknown> | null | undefined): NoteMetadata {
+  const title = payload?.[FIELD_TITLE];
+  const tags = payload?.['tags'];
+  return {
+    ...(typeof title === 'string' && title.trim() ? { title } : {}),
+    tags: Array.isArray(tags) ? tags.filter((t): t is string => typeof t === 'string') : [],
+  };
+}
+
+/** Lead a failed update/delete with the bad `projectId`, when that is the cause. */
+function withIdProblem(response: ScratchpadResponse, scoped: ScopedTenant): ScratchpadResponse {
+  if (response.success || !scoped.problem) return response;
+  return { ...response, message: `${scoped.problem} ${response.message ?? ''}`.trim() };
+}
+
 export class ScratchpadTool {
   private readonly qdrantClient: QdrantClient;
   private readonly stateManager: SqliteStateManager;
@@ -181,9 +202,9 @@ export class ScratchpadTool {
       case 'list':
         return this.list(tenantId, options, scoped);
       case 'delete':
-        return this.delete(tenantId, options);
+        return withIdProblem(await this.delete(tenantId, options), scoped);
       case 'update':
-        return this.update(tenantId, options);
+        return withIdProblem(await this.update(tenantId, options), scoped);
       default:
         return {
           success: false,
@@ -253,7 +274,9 @@ export class ScratchpadTool {
       };
       // An empty list that no project backs is not a fact about the project.
       // Say what to do about it, next to the zero that prompted the question.
-      if (kept.length === 0 && (scoped === undefined || scoped.source === 'fallback')) {
+      if (kept.length === 0 && scoped?.problem) {
+        response.hint = scoped.problem;
+      } else if (kept.length === 0 && (scoped === undefined || scoped.source === 'fallback')) {
         response.hint = UNRESOLVED_PROJECT_HINT;
       }
       const firstDropped = entries[kept.length];
@@ -265,7 +288,9 @@ export class ScratchpadTool {
       }
       const total = await this.countNotes(tenantId);
       if (total !== undefined) response.total = total;
-      if (summary) {
+      // Never over the caveat above: summary mode is the default, so this line
+      // used to replace it on every call that needed it.
+      if (summary && response.hint === undefined) {
         response.hint =
           "Entries are summaries (preview + content_length). For one note's full " +
           'text use retrieve (collection:"scratchpad", documentId:<id>) or pass ' +
@@ -298,12 +323,16 @@ export class ScratchpadTool {
   }
 
   /**
-   * Does a scratchpad note with EXACTLY this content exist for the tenant?
-   * update/delete are content-addressed (document_id = hash(tenant, content)),
-   * so a near-miss (e.g. a truncated `search` hit) would otherwise silently
-   * no-op. Fails OPEN on a Qdrant error — never blocks the mutation.
+   * The scratchpad note with EXACTLY this content for the tenant, or
+   * `undefined` when there is none. update/delete are content-addressed
+   * (document_id = hash(tenant, content)), so a near-miss (e.g. a truncated
+   * `search` hit) would otherwise silently no-op. `'unreadable'` on a Qdrant
+   * error: the note's existence is unknown, which is not the same as absent.
    */
-  private async noteExists(tenantId: string, content: string): Promise<boolean> {
+  private async findNote(
+    tenantId: string,
+    content: string
+  ): Promise<NoteMetadata | 'unreadable' | undefined> {
     try {
       const res = await this.qdrantClient.scroll(COLLECTION_SCRATCHPAD, {
         filter: {
@@ -313,11 +342,12 @@ export class ScratchpadTool {
           ],
         },
         limit: 1,
-        with_payload: false,
+        with_payload: ['title', 'tags'],
       });
-      return (res.points?.length ?? 0) > 0;
+      const point = res.points?.[0];
+      return point ? noteMetadata(point.payload) : undefined;
     } catch {
-      return true; // fail open: a transient lookup error must not block the op
+      return 'unreadable';
     }
   }
 
@@ -398,7 +428,8 @@ export class ScratchpadTool {
     const target = await this.resolveTarget(tenantId, options, 'delete');
     if ('response' in target) return target.response;
     const content = target.content;
-    if (!(await this.noteExists(tenantId, content))) {
+    // Fails open: a transient lookup error must not block a delete.
+    if ((await this.findNote(tenantId, content)) === undefined) {
       return {
         success: false,
         action: 'delete',
@@ -444,7 +475,8 @@ export class ScratchpadTool {
     const target = await this.resolveTarget(tenantId, options, 'update');
     if ('response' in target) return target.response;
     const oldContent = target.content;
-    if (!(await this.noteExists(tenantId, oldContent))) {
+    const existing = await this.findNote(tenantId, oldContent);
+    if (existing === undefined) {
       return {
         success: false,
         action: 'update',
@@ -452,6 +484,23 @@ export class ScratchpadTool {
         tenant_id: tenantId,
       };
     }
+    // The daemon writes a NEW point for the new content and evicts the old one,
+    // so whatever this payload leaves out is gone. An update that names only the
+    // text must therefore restate the note's own title and tags — and when they
+    // cannot be read, refuse rather than erase them.
+    if (existing === 'unreadable' && (options.title === undefined || options.tags === undefined)) {
+      return {
+        success: false,
+        action: 'update',
+        message:
+          "The note's current title and tags could not be read, and this update would erase " +
+          'them. Retry, or pass both `title` and `tags` explicitly.',
+        tenant_id: tenantId,
+      };
+    }
+    const current: NoteMetadata = existing === 'unreadable' ? { tags: [] } : existing;
+    const title = options.title === undefined ? current.title : options.title.trim();
+    const tags = options.tags ?? current.tags;
 
     // Re-stamp provenance on update: origin_* records the last write's
     // context (this tool is stateless, so detection runs from the cwd).
@@ -462,8 +511,8 @@ export class ScratchpadTool {
       source_type: 'scratchpad',
       ...origin,
     };
-    if (options.title?.trim()) payload['title'] = options.title.trim();
-    if (options.tags && options.tags.length > 0) payload['tags'] = options.tags;
+    if (title) payload['title'] = title;
+    if (tags.length > 0) payload['tags'] = tags;
 
     const result = await this.stateManager.enqueueUnified(
       'text',
@@ -489,9 +538,9 @@ export class ScratchpadTool {
     const now = utcNow();
     this.stateManager.upsertScratchpadMirror({
       scratchpadId: randomUUID(),
-      title: options.title?.trim() ?? null,
+      title: title || null,
       content: newContent.trim(),
-      tags: JSON.stringify(options.tags ?? []),
+      tags: JSON.stringify(tags),
       tenantId,
       createdAt: now,
       updatedAt: now,

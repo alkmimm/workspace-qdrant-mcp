@@ -234,7 +234,11 @@ function invalidArgsResponse(unknownArgs: string[]): RetrieveResponse {
 }
 
 /** Returned when the caller passes scope but it cannot be resolved. */
-function unresolvedTenantResponse(collection: RetrieveCollectionType): RetrieveResponse {
+function unresolvedTenantResponse(
+  collection: RetrieveCollectionType,
+  problem?: string
+): RetrieveResponse {
+  if (problem) return failureResponse(problem);
   const scopeHint =
     collection === 'libraries'
       ? 'Pass `libraryName` for libraries.'
@@ -428,6 +432,15 @@ export class RetrieveTool {
         this.stateManager ?? undefined
       );
       resolvedProjectId = identity.projectId;
+      // F-011: a tenant-addressed read without a resolved tenant MUST refuse,
+      // and before ANY lookup path: the filter builder drops the tenant clause
+      // when there is no id, so a path locator that got this far would match
+      // the same relative path in every indexed project.
+      if (!resolvedProjectId) {
+        const result = unresolvedTenantResponse(collection, identity.problem);
+        this.finishRetrieve(eventId, result, startTime, 'unresolved_tenant');
+        return result;
+      }
       // Branch scoping applies to project chunks only. Scratchpad notes are
       // branch-agnostic (pinned to "main" at write time), so scoping them to
       // the session's branch — or its base-branch widening — empties reads on
@@ -435,6 +448,13 @@ export class RetrieveTool {
       if (collection === 'projects') {
         branchScope = this.resolveBranchScope(options.branch, identity);
       }
+    }
+
+    // F-011: libraries without a library_name MUST refuse to scroll.
+    if (collection === 'libraries' && !libraryName) {
+      const result = unresolvedTenantResponse('libraries');
+      this.finishRetrieve(eventId, result, startTime, 'unresolved_tenant');
+      return result;
     }
 
     if (filePath) {
@@ -467,24 +487,6 @@ export class RetrieveTool {
         branchScope
       );
       this.finishRetrieve(eventId, result, startTime);
-      return result;
-    }
-
-    // F-011: project-scope retrieve without a resolved tenant MUST refuse
-    // to scroll. Same rule for libraries when no library_name is given.
-    if (collection === 'projects' && !resolvedProjectId) {
-      const result = unresolvedTenantResponse('projects');
-      this.finishRetrieve(eventId, result, startTime, 'unresolved_tenant');
-      return result;
-    }
-    if (collection === 'scratchpad' && !resolvedProjectId) {
-      const result = unresolvedTenantResponse('scratchpad');
-      this.finishRetrieve(eventId, result, startTime, 'unresolved_tenant');
-      return result;
-    }
-    if (collection === 'libraries' && !libraryName) {
-      const result = unresolvedTenantResponse('libraries');
-      this.finishRetrieve(eventId, result, startTime, 'unresolved_tenant');
       return result;
     }
 

@@ -10,6 +10,7 @@ import { RULES_COLLECTION, RULES_LIST_FETCH_LIMIT } from './rules-types.js';
 import { FIELD_PROJECT_ID, FIELD_CONTENT, FIELD_TITLE } from '../common/native-bridge.js';
 import { TENANT_GLOBAL } from '../constants/tenants.js';
 import { resolveProjectIdentity } from './branch-scope.js';
+import { checkProjectId } from './project-id-check.js';
 import { projectEcho, type ProjectEcho } from './project-echo.js';
 import { applyByteBudget } from './response-budget.js';
 
@@ -277,6 +278,8 @@ export async function listRules(
     resolvedProjectId = identity.projectId;
     echo = projectEcho(identity);
   } else if (scope === 'project' && resolvedProjectId) {
+    const { problem } = checkProjectId(resolvedProjectId, stateManager);
+    if (problem) return { success: false, action: 'list', message: problem };
     echo = projectEcho({ projectId: resolvedProjectId, source: 'projectId' }, resolvedProjectId);
   }
 

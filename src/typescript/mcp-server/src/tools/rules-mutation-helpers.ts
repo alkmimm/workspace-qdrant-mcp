@@ -19,6 +19,7 @@ import type { RuleAction, RuleResponse, RuleScope } from './rules-types.js';
 import { RULES_BASENAME, RULES_COLLECTION } from './rules-types.js';
 import { TENANT_GLOBAL } from '../constants/tenants.js';
 import { resolveProjectIdentity } from './branch-scope.js';
+import { checkProjectId } from './project-id-check.js';
 
 export function isConnectivityError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -118,9 +119,19 @@ export function upsertMirror(
 export async function resolveProjectScopeId(
   scope: RuleScope,
   projectId: string | undefined,
-  projectDetector: ProjectDetector
+  projectDetector: ProjectDetector,
+  stateManager: SqliteStateManager
 ): Promise<{ resolvedProjectId: string | undefined; error?: RuleResponse }> {
   let resolvedProjectId = projectId;
+  if (scope === 'project' && projectId) {
+    const { problem } = checkProjectId(projectId, stateManager);
+    if (problem) {
+      return {
+        resolvedProjectId: undefined,
+        error: { success: false, action: 'add', message: problem },
+      };
+    }
+  }
   if (scope === 'project' && !resolvedProjectId) {
     resolvedProjectId = (await resolveProjectIdentity(projectDetector, undefined)).projectId;
   }
@@ -256,8 +267,34 @@ function buildUpdateQueueOp(
   return op;
 }
 
+/** A stored rule as an update needs it: its identity and what it must carry over. */
+export interface StoredRule {
+  documentId: string;
+  title?: string;
+  tags?: string[];
+  priority?: number;
+}
+
+/** Tags are stored comma-joined (see `buildUpdateMetadata`); accept a list too. */
+function storedTags(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+  return raw.map((tag) => String(tag).trim()).filter((tag) => tag.length > 0);
+}
+
+/** Read the carried-over fields of a rule payload; absent ones stay absent. */
+function storedRuleFields(payload: Record<string, unknown>): Omit<StoredRule, 'documentId'> {
+  const title = payload[FIELD_TITLE];
+  const tags = storedTags(payload['tags']);
+  const priority = Number(payload['priority'] ?? NaN);
+  return {
+    ...(typeof title === 'string' && title ? { title } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(Number.isFinite(priority) ? { priority } : {}),
+  };
+}
+
 /**
- * Resolve a rule's stored `document_id` from its label+scope+tenant.
+ * Resolve a stored rule from its label+scope+tenant.
  *
  * For updates the caller has a label, not the document_id — but the daemon
  * DERIVES the Qdrant point id from `(tenant, branch, document_id, chunk)`, so an
@@ -267,16 +304,16 @@ function buildUpdateQueueOp(
  * daemon derive a fresh point id and create a DUPLICATE instead of updating.
  *
  * Returns:
- *  - the stored `document_id` as string when exactly one match exists.
+ *  - the rule, with its stored `document_id` as string, when one matches.
  *  - null when no rule with that (label, scope, project_id) tuple exists.
  *  - throws on Qdrant errors (caller decides whether to fall back to queue).
  */
-export async function findRuleIdByLabel(
+export async function findRuleByLabel(
   qdrantClient: QdrantClient,
   label: string,
   scope: RuleScope,
   resolvedProjectId: string | undefined
-): Promise<string | null> {
+): Promise<StoredRule | null> {
   const must: Record<string, unknown>[] = [
     { key: 'label', match: { value: label } },
     { key: 'scope', match: { value: scope } },
@@ -291,9 +328,21 @@ export async function findRuleIdByLabel(
   });
   const first = result.points?.[0];
   if (!first) return null;
-  const docId = (first.payload as Record<string, unknown> | undefined)?.['document_id'];
+  const payload: Record<string, unknown> = first.payload ?? {};
+  const docId = payload['document_id'];
   // Fall back to the point id only if a legacy point lacks a stored document_id.
-  return docId !== undefined && docId !== null ? String(docId) : String(first.id);
+  const documentId = docId !== undefined && docId !== null ? String(docId) : String(first.id);
+  return { documentId, ...storedRuleFields(payload) };
+}
+
+/** The stored `document_id` alone — see {@link findRuleByLabel}. */
+export async function findRuleIdByLabel(
+  qdrantClient: QdrantClient,
+  label: string,
+  scope: RuleScope,
+  resolvedProjectId: string | undefined
+): Promise<string | null> {
+  return (await findRuleByLabel(qdrantClient, label, scope, resolvedProjectId))?.documentId ?? null;
 }
 
 /** Page size for the exact-duplicate idempotency scroll. */
@@ -369,10 +418,12 @@ export async function persistUpdateRule(
   // global rules) so the daemon's (label, tenant_id) match targets
   // the correct rule.
   const tenantId = resolvedProjectId ?? TENANT_GLOBAL;
-  const metadata = buildUpdateMetadata(label, scope, resolvedProjectId, title, tags, priority);
+  // The write replaces the whole point, so a field the caller left out must be
+  // restated from the stored rule or it is erased by an update of the text.
+  let kept: Omit<StoredRule, 'documentId'> | undefined;
   try {
-    const existingId = await findRuleIdByLabel(qdrantClient, label, scope, resolvedProjectId);
-    if (existingId === null) {
+    const existing = await findRuleByLabel(qdrantClient, label, scope, resolvedProjectId);
+    if (existing === null) {
       return {
         success: false,
         action: 'update',
@@ -380,12 +431,20 @@ export async function persistUpdateRule(
         message: `No rule with label "${label}" in scope "${scope}" — use action "add" to create it.`,
       };
     }
+    kept = existing;
     const response = await daemonClient.ingestText({
       content,
       collection_basename: RULES_BASENAME,
       tenant_id: tenantId,
-      document_id: existingId,
-      metadata,
+      document_id: existing.documentId,
+      metadata: buildUpdateMetadata(
+        label,
+        scope,
+        resolvedProjectId,
+        title ?? kept.title,
+        tags ?? kept.tags,
+        priority ?? kept.priority
+      ),
     });
     if (response.success) {
       upsertMirror(stateManager, label, content, scope, resolvedProjectId ?? null);
@@ -395,16 +454,28 @@ export async function persistUpdateRule(
     if (!isConnectivityError(err)) throw err;
   }
 
+  const lossy = !kept && (title === undefined || tags === undefined || priority === undefined);
   const queueResult = await queueRuleOperation(
     stateManager,
-    buildUpdateQueueOp(label, content, scope, resolvedProjectId, title, tags, priority)
+    buildUpdateQueueOp(
+      label,
+      content,
+      scope,
+      resolvedProjectId,
+      title ?? kept?.title,
+      tags ?? kept?.tags,
+      priority ?? kept?.priority
+    )
   );
   upsertMirror(stateManager, label, content, scope, resolvedProjectId ?? null);
   return {
     success: true,
     action: 'update',
     label,
-    message: 'Rule update queued for processing',
+    message: lossy
+      ? 'Rule update queued for processing. The stored rule could not be read, so any title, ' +
+        'tags or priority you did not pass will be cleared — pass them again to keep them.'
+      : 'Rule update queued for processing',
     fallback_mode: 'unified_queue',
     queue_id: queueResult.queueId,
   };

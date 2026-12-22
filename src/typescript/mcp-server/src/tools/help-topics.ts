@@ -138,6 +138,8 @@ export const HELP_TOPICS = {
       'resolved tenant and project path back. Read tools refuse with "Could not detect project"',
       'when nothing resolves; a write instead lands in the GLOBAL tenant, where project-scoped',
       'search never resurfaces it (see the scratchpad topic).',
+      '`projectId` is the tenant id, not the project name: an id no registered project has is',
+      'refused by reads and creates alike, and the message names the id to pass instead.',
       'ECHO: every project-scoped READ (search, grep, list, retrieve, graph, scratchpad, rules)',
       'answers with `project_id`, `project_path` and `project_source` — CHECK them, because a call',
       'that resolves to the wrong project still succeeds, it just answers about another repo.',

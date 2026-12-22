@@ -215,6 +215,7 @@ async function storeLibrary(
     sessionProjectId: sessionState.projectId,
     stateManager: components.stateManager,
   });
+  if (scoped.problem) return { success: false, message: scoped.problem, collection: 'libraries' };
   if (scoped.source !== 'fallback') options.projectId = scoped.tenantId;
 
   const result = await components.storeTool.store(options);
