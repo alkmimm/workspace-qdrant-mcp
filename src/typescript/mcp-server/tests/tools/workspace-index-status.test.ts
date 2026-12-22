@@ -74,11 +74,9 @@ describe('workspace_index status resolution', () => {
       () => handleWorkspaceIndex({ action: 'project_status' }, daemon, detector)
     )) as Record<string, unknown>;
 
-    expect(getProjectInfo).toHaveBeenCalledWith(
-      '/home/dev/repos/workspace-qdrant-mcp',
-      false,
-      { fallbackToSoleProject: true }
-    );
+    expect(getProjectInfo).toHaveBeenCalledWith('/home/dev/repos/workspace-qdrant-mcp', false, {
+      fallbackToSoleProject: true,
+    });
     expect(listProjects).not.toHaveBeenCalled();
     expect(getProjectStatus).toHaveBeenCalledWith({ project_id: '367157a01d98' });
     expect(result).toMatchObject({
@@ -272,18 +270,61 @@ describe('workspace_index status resolution', () => {
     });
   });
 
-  it('falls back to the first active project when cwd cannot be resolved', async () => {
-    const { daemon, getProjectStatus, listProjects } = makeDaemon('fallback-active');
-    const { detector } = makeDetector(null);
+  it.each(['indexing_status', 'project_status'])(
+    '%s refuses a path no project covers instead of answering for the first active one',
+    async (action) => {
+      // Field feedback 2026-12-21: asked about `acme-shop-worktrees`, it answered
+      // `billing-api` with success:true and nothing to tell the two apart.
+      const { daemon, getProjectStatus, listProjects } = makeDaemon('fallback-active');
+      const { detector } = makeDetector(null);
 
-    await handleWorkspaceIndex(
-      { action: 'indexing_status', cwd: '/unregistered' },
-      daemon,
-      detector
-    );
+      const result = (await handleWorkspaceIndex(
+        { action, cwd: '/unregistered' },
+        daemon,
+        detector
+      )) as Record<string, unknown>;
 
-    expect(listProjects).toHaveBeenCalledWith({ active_only: true });
-    expect(getProjectStatus).toHaveBeenCalledWith({ project_id: 'fallback-active' });
+      expect(result['success']).toBe(false);
+      expect(result['error']).toContain('No registered project covers "/unregistered"');
+      expect(listProjects).not.toHaveBeenCalled();
+      expect(getProjectStatus).not.toHaveBeenCalled();
+    }
+  );
+
+  it('names the rung that resolved the project', async () => {
+    const { daemon } = makeDaemon();
+    const { detector, getProjectInfo } = makeDetector('367157a01d98');
+    const source = async (args: Record<string, unknown>, cwdSource?: 'sticky') => {
+      const call = () =>
+        handleWorkspaceIndex({ action: 'indexing_status', ...args }, daemon, detector);
+      const result = await runWithRequestContext(
+        { hostCwd: '/home/dev/repos/other', ...(cwdSource ? { cwdSource } : {}) },
+        call
+      );
+      return (result as Record<string, unknown>)['project_source'];
+    };
+
+    expect(await source({ projectId: '367157a01d98' })).toBe('projectId');
+    expect(await source({}, 'sticky')).toBe('sticky-cwd');
+    // A path given on this call wins over whatever cwd the session remembers.
+    expect(await source({ repoDir: '/home/dev/repos/x' }, 'sticky')).toBe('cwd');
+    getProjectInfo.mockResolvedValue({ projectId: 'only-one', resolvedBy: 'sole-project' });
+    expect(await source({ cwd: '/elsewhere' })).toBe('sole-project');
+  });
+
+  it('names the tenant id when projectId is given as the project name', async () => {
+    const { daemon, listProjects } = makeDaemon('acme-shop', { found: false });
+    listProjects.mockResolvedValue({
+      projects: [{ project_id: 'a1b2c3d4e5f6', project_root: '/repos/acme-shop' }],
+    });
+
+    const result = (await handleWorkspaceIndex(
+      { action: 'project_status', projectId: 'acme-shop' },
+      daemon
+    )) as Record<string, unknown>;
+
+    expect(result['success']).toBe(false);
+    expect(result['error']).toContain('"a1b2c3d4e5f6" (/repos/acme-shop)');
   });
 
   it('list_branches falls back to daemon-only projects by projectId', async () => {
