@@ -154,7 +154,15 @@ export class ListFilesTool {
     );
     const projectId = identity.projectId;
     if (!projectId) {
-      this.logListStart(eventId, basePath, format, limit, options.projectId, options.branch);
+      this.logListStart(
+        eventId,
+        basePath,
+        format,
+        limit,
+        options.projectId,
+        options.branch,
+        options
+      );
       const response = errorResponse(
         identity.problem ??
           'Could not detect the project. Pass `cwd` (to auto-detect the project) or the `projectId` parameter.',
@@ -172,7 +180,7 @@ export class ListFilesTool {
 
     const watchFolderId = this.stateManager.getWatchFolderIdByTenantId(projectId);
     if (!watchFolderId) {
-      this.logListStart(eventId, basePath, format, limit, projectId, options.branch);
+      this.logListStart(eventId, basePath, format, limit, projectId, options.branch, options);
       const response = errorResponse(
         'Project not found in database. Has the daemon indexed it?',
         basePath,
@@ -189,7 +197,7 @@ export class ListFilesTool {
       projectId,
       projectPath: projectPath ?? undefined,
     });
-    this.logListStart(eventId, basePath, format, limit, projectId, effectiveBranch);
+    this.logListStart(eventId, basePath, format, limit, projectId, effectiveBranch, options);
     const effectiveOptions = applyEffectiveBranch(options, effectiveBranch);
     // On a feature branch, also surface base-branch files that are unchanged
     // there (the daemon only tags changed files under a feature branch). The
@@ -251,12 +259,9 @@ export class ListFilesTool {
     format: ListFormat,
     limit: number,
     projectId: string | undefined,
-    branch: string | undefined
+    branch: string | undefined,
+    options: ListOptions
   ): void {
-    const filters: Record<string, string> = {};
-    if (format !== 'tree') filters.format = format;
-    const concreteBranch = concreteBranchFilter(branch);
-    if (concreteBranch) filters.branch = concreteBranch;
     this.stateManager.logSearchEvent({
       id: eventId,
       actor: 'claude',
@@ -265,7 +270,17 @@ export class ListFilesTool {
       queryText: basePath || '.',
       topK: limit,
       projectId,
-      filters: Object.keys(filters).length > 0 ? JSON.stringify(filters) : undefined,
+      filters: {
+        format: format !== 'tree' ? format : undefined,
+        branch: concreteBranchFilter(branch) || undefined,
+        pattern: options.pattern,
+        path_exclude: options.pathExclude,
+        component: options.component,
+        file_type: options.fileType,
+        language: options.language,
+        extension: options.extension,
+        include_tests: options.includeTests === false ? false : undefined,
+      },
     });
   }
 

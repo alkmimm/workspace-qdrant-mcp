@@ -45,6 +45,7 @@ import type { McpHttpServerHandle } from './mcp-http-server.js';
 import type { AuthConfig } from './auth-middleware.js';
 import { loadAuthConfig, requireAuth } from './auth-middleware.js';
 
+import { runAsMcpClient } from './utils/mcp-client.js';
 import { buildServerComponents } from './server-factory.js';
 import type { ServerComponents } from './server-factory.js';
 import {
@@ -165,11 +166,8 @@ export class WorkspaceQdrantMcpServer {
           isError: true,
         };
       }
-      return this.handleToolCall(
-        request.params.name,
-        request.params.arguments,
-        components,
-        sessionState
+      return runAsMcpClient(server.getClientVersion()?.name, () =>
+        this.handleToolCall(request.params.name, request.params.arguments, components, sessionState)
       );
     });
 

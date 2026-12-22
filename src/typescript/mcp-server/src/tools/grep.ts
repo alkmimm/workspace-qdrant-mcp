@@ -576,7 +576,7 @@ export class GrepTool {
         // Log a quick event so the rejection still shows up in
         // followup / escalation analyses even though we never reach
         // the daemon.
-        this.logGrepStart(eventId, pattern, maxResults, undefined, undefined);
+        this.logGrepStart(eventId, options, undefined, undefined);
         finishToolEvent(this.daemonClient, eventId, {
           resultCount: 0,
           latencyMs: Date.now() - startTime,
@@ -616,7 +616,7 @@ export class GrepTool {
       fallbackBranch,
     });
 
-    this.logGrepStart(eventId, pattern, maxResults, tenantId, effectiveBranch);
+    this.logGrepStart(eventId, options, tenantId, effectiveBranch);
 
     return this.executeSearch(
       pattern,
@@ -648,15 +648,14 @@ export class GrepTool {
   /** Log the pre-execution event for a grep call. */
   private logGrepStart(
     eventId: string,
-    pattern: string,
-    maxResults: number,
+    options: GrepOptions,
     tenantId: string | undefined,
     branch: string | undefined
   ): void {
+    const { pattern, maxResults = 1000 } = options;
     // Cap the queryText so a pathological regex doesn't bloat the
     // search_events row.
     const truncatedPattern = pattern.length > 500 ? pattern.slice(0, 500) : pattern;
-    const concreteBranch = concreteBranchFilter(branch);
     logSearchEvent(this.daemonClient, {
       id: eventId,
       actor: 'claude',
@@ -665,8 +664,17 @@ export class GrepTool {
       queryText: truncatedPattern,
       topK: maxResults,
       projectId: tenantId,
-      filters:
-        concreteBranch !== undefined ? JSON.stringify({ branch: concreteBranch }) : undefined,
+      // A zero is only explainable with what the call narrowed by: an
+      // alternation run as a literal, a glob that selects nothing and a branch
+      // without the file all look the same without these.
+      filters: {
+        branch: concreteBranchFilter(branch),
+        scope: options.scope === 'all' ? 'all' : undefined,
+        regex: options.regex ? true : undefined,
+        case_sensitive: options.caseSensitive === false ? false : undefined,
+        path_glob: options.pathGlob,
+        path_exclude: options.pathExclude,
+      },
     });
   }
 

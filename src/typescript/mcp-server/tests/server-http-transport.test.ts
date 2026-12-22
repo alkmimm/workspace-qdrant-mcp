@@ -19,6 +19,8 @@ import Database from 'better-sqlite3';
 import { WorkspaceQdrantMcpServer } from '../src/server.js';
 import type { ServerConfig } from '../src/types/index.js';
 
+const { logSearchEvent } = vi.hoisted(() => ({ logSearchEvent: vi.fn() }));
+
 vi.mock('../src/clients/daemon-client.js', () => ({
   DaemonClient: vi.fn().mockImplementation(() => ({
     connect: vi.fn().mockRejectedValue(new Error('Mock: daemon not available')),
@@ -37,6 +39,9 @@ vi.mock('../src/clients/daemon-client.js', () => ({
       new_priority: 'normal',
     }),
     heartbeat: vi.fn().mockResolvedValue({ acknowledged: true }),
+    logSearchEvent: logSearchEvent.mockResolvedValue(undefined),
+    updateSearchEvent: vi.fn().mockResolvedValue(undefined),
+    updateSearchEventEconomy: vi.fn().mockResolvedValue(undefined),
   })),
 }));
 
@@ -253,6 +258,57 @@ describe('MCP HTTP transport', () => {
     // The chunked bodies still decode to the complete JSON-RPC replies.
     expect(init.body).toContain('"protocolVersion":"2025-06-18"');
     expect(toolsList.body).toContain('"tools":[');
+  });
+
+  it('should record in telemetry the client that named itself on initialize', async () => {
+    server = new WorkspaceQdrantMcpServer({
+      config,
+      mode: 'http',
+      http: { host: '127.0.0.1', port: 0, path: '/mcp' },
+      auth: { token: TEST_TOKEN, rateLimitPerMin: 1000, corsOrigins: [] },
+    });
+    await server.start();
+
+    const httpServer = (
+      server as unknown as {
+        httpHandle: { httpServer: { address(): AddressInfo | string | null } };
+      }
+    ).httpHandle.httpServer;
+    const { port } = httpServer.address() as AddressInfo;
+
+    // Two sessions of one server: each call carries its own session's name.
+    for (const name of ['client-a', 'client-b']) {
+      const init = await postRaw(port, '/mcp', {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name, version: '0.0.0' },
+        },
+      });
+      const session = {
+        'Mcp-Session-Id': init.headers['mcp-session-id'] as string,
+        'Mcp-Protocol-Version': '2025-06-18',
+      };
+      await postRaw(port, '/mcp', { jsonrpc: '2.0', method: 'notifications/initialized' }, session);
+      // `cwd` makes the handler rebind the request context on the way in.
+      const call = {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'help', arguments: { topic: 'exact', cwd: '/repo' } },
+      };
+      expect((await postRaw(port, '/mcp', call, session)).status).toBe(200);
+    }
+
+    const events = logSearchEvent.mock.calls.map(([event]) => event as Record<string, string>);
+    const calls = events.filter((event) => event['op'] === 'help');
+    expect(calls.map((event) => JSON.parse(event['filters'] ?? '{}'))).toEqual([
+      { client: 'client-a' },
+      { client: 'client-b' },
+    ]);
   });
 
   it('should return 404 for unknown paths (authed)', async () => {

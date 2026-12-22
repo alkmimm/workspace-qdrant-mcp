@@ -512,10 +512,13 @@ export async function searchExact(
     tool: 'mcp_qdrant',
     op: 'search_exact',
     queryText: effectiveOptions.query,
-    filters:
-      effectiveBranch && effectiveBranch !== '*'
-        ? JSON.stringify({ branch: effectiveBranch })
-        : undefined,
+    filters: {
+      branch: effectiveBranch && effectiveBranch !== '*' ? effectiveBranch : undefined,
+      scope: options.scope === 'all' ? 'all' : undefined,
+      collection: options.collection,
+      path_glob: options.pathGlob,
+      path_exclude: options.pathExclude,
+    },
   });
 
   // The daemon FTS5 index only covers `projects` code lines. When the caller

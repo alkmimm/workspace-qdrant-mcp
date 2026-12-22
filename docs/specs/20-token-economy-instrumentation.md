@@ -186,6 +186,27 @@ CREATE INDEX IF NOT EXISTS idx_search_events_session_tool_ts
     ON search_events(session_id, tool, ts);
 ```
 
+#### The `filters` column
+
+`filters` is a JSON object with what the call narrowed by. A key is present only
+when the caller set it (string values are cut at 200 characters), so an absent
+key means "default":
+
+| Key | Written by | Meaning |
+|---|---|---|
+| `client` | every op | The MCP client, as it named itself on `initialize` (at most 64 characters). Absent when it gave no name. |
+| `branch` | `search`, `grep`, `list` | The branch the read was scoped to; absent for `*`. |
+| `scope`, `collection` | `search`, `grep` (`scope` only) | Non-default scope or collection. |
+| `path_glob`, `path_exclude` | `search`, `grep`, `list` (`path_exclude` only) | The path filters. |
+| `regex`, `case_sensitive` | `grep` | `true` / `false` when flipped from the default. |
+| `file_type`, `library_name`, `tag`, `exclude_tests` | `search` | The matching search options. |
+| `format`, `pattern`, `component`, `file_type`, `language`, `extension`, `include_tests` | `list` | The matching list options. |
+
+`client` is here and not in `actor` because `actor` separates agent traffic from
+benchmark runs: its CHECK admits only `claude`, `user` and `daemon`, and the
+dashboards select agents with `actor='claude'`. Every agent client is therefore
+`claude` in `actor`; use `json_extract(filters, '$.client')` to tell them apart.
+
 ### 3. Instrumentation points
 
 #### 3.1 `search` tool
