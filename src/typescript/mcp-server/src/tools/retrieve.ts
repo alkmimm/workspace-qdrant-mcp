@@ -411,7 +411,7 @@ export class RetrieveTool {
     const escalationRefs = [
       documentId,
       filePath,
-      typeof filter?.['document_id'] === 'string' ? (filter['document_id'] as string) : undefined,
+      typeof filter?.['document_id'] === 'string' ? filter['document_id'] : undefined,
     ].filter((r): r is string => typeof r === 'string' && r !== '');
     logStart(effectivenessTracker.findOrigin(currentSessionId(), escalationRefs, Date.now()));
 
@@ -753,7 +753,10 @@ export class RetrieveTool {
       );
     }
 
-    const scroll = (useBranch: boolean, cursor?: string | number) => {
+    const scroll = (
+      useBranch: boolean,
+      cursor?: string | number
+    ): ReturnType<QdrantClient['scroll']> => {
       const qdrantFilter = this.buildFilter(
         collection,
         filter,
@@ -798,10 +801,10 @@ export class RetrieveTool {
         // carries (no mixing the trunk's older chunks into it), and a trunk
         // point fills in only where its copy IS the branch's (fallback-guard).
         type Point = (typeof result.points)[number];
-        const pointPath = (p: Point) =>
+        const pointPath = (p: Point): string | undefined =>
           (p.payload?.['relative_path'] ?? p.payload?.['file_path']) as string | undefined;
-        const pointBranch = (p: Point) => p.payload?.['branch'];
-        const admit = (points: Point[]) =>
+        const pointBranch = (p: Point): unknown => p.payload?.['branch'];
+        const admit = (points: Point[]): Promise<Point[]> =>
           admitFallbackEntries(
             dropFallbackDuplicatesByPath(points, branch, fallbackBranch, pointPath, pointBranch),
             branchScope?.fallbackGuard,

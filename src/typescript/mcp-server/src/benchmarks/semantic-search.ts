@@ -15,7 +15,6 @@ import { parse as parseYaml } from 'yaml';
 import { determineCollections } from '../tools/search-filters.js';
 import { PROJECTS_COLLECTION } from '../tools/search-types.js';
 import type {
-  SearchMode,
   SearchOptions,
   SearchResponse,
   SearchResult,
@@ -723,7 +722,7 @@ function buildSearchOptions(
   if (mode === 'exact') {
     options.exact = true;
   } else {
-    options.mode = mode as SearchMode;
+    options.mode = mode;
   }
 
   // A/B lever for the cross-encoder reranker: `WQM_BENCH_RERANK=false` runs the
@@ -810,7 +809,7 @@ function buildModeRun(
       query: response.query,
       scope: response.scope,
       limit: response.results.length,
-      ...(mode === 'exact' ? { exact: true } : { mode: response.mode as SearchMode }),
+      ...(mode === 'exact' ? { exact: true } : { mode: response.mode }),
     },
     status: response.status ?? 'ok',
     statusReason: response.status_reason,

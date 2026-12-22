@@ -71,7 +71,7 @@ export interface CoverageInheritance {
   /** Per branch, the paths it holds that the trunk holds too. */
   overlap: ReadonlyMap<string, number>;
   /** Which of `paths` the index holds under `branch`. */
-  heldOf(branch: string, paths: readonly string[]): ReadonlySet<string>;
+  heldOf: (branch: string, paths: readonly string[]) => ReadonlySet<string>;
 }
 
 /** A branch is flagged below this fraction of the trunk's own ratio. */

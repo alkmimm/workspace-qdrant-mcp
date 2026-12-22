@@ -203,7 +203,7 @@ export class WorkspaceQdrantMcpServer {
     //   header > body `cwd` > session sticky cwd > WQM_DEFAULT_HOST_CWD > process.cwd().
     const { bind, sticky, bindSource } = resolveStickyCwd({
       headerCwd: getRequestContext()?.hostCwd,
-      bodyCwd: typeof args?.['cwd'] === 'string' ? (args['cwd'] as string) : undefined,
+      bodyCwd: typeof args?.['cwd'] === 'string' ? args['cwd'] : undefined,
       stickyCwd: sessionState.lastHostCwd,
     });
     if (sticky) sessionState.lastHostCwd = sticky;
@@ -418,19 +418,19 @@ export class WorkspaceQdrantMcpServer {
     return this.server;
   }
 
-  getDaemonClient() {
+  getDaemonClient(): ServerComponents['daemonClient'] {
     return this.components.daemonClient;
   }
 
-  getStateManager() {
+  getStateManager(): ServerComponents['stateManager'] {
     return this.components.stateManager;
   }
 
-  getProjectDetector() {
+  getProjectDetector(): ServerComponents['projectDetector'] {
     return this.components.projectDetector;
   }
 
-  getHealthMonitor() {
+  getHealthMonitor(): ServerComponents['healthMonitor'] {
     return this.components.healthMonitor;
   }
 }

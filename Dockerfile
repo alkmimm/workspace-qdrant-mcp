@@ -95,8 +95,12 @@ RUN bash scripts/check-proto-consistency.sh
 
 RUN cd src/typescript/mcp-server && npm run build
 
-# TS test gate. Runs HERE for the same reason as the proto check above: this
-# fork's GitHub Actions are disabled — the container build IS the CI. The
+# Lint gate, errors only. After the build because the typed rules need the
+# generated src/build-info.ts, and before `npm prune` drops eslint.
+RUN cd src/typescript/mcp-server && npm run lint -- --quiet
+
+# TS test gate. Runs HERE for the same reason as the proto check above: the
+# container build IS this fork's CI. The
 # vitest suite is what enforces the server-instructions byte budget, the
 # help-topic contracts, and the config-drift mirrors (they have no other
 # executing home), so it must gate the image, not sit in a Makefile target

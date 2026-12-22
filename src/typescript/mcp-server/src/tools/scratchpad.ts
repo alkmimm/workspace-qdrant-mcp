@@ -209,7 +209,7 @@ export class ScratchpadTool {
         return {
           success: false,
           action: options.action,
-          message: `Unknown action: ${options.action}`,
+          message: `Unknown action: ${String(options.action)}`,
         };
     }
   }
@@ -230,7 +230,7 @@ export class ScratchpadTool {
         ...(options.cursor ? { offset: options.cursor } : {}),
       });
       const entries: ScratchpadEntry[] = result.points.map((p) => {
-        const payload = (p.payload ?? {}) as Record<string, unknown>;
+        const payload = p.payload ?? {};
         const content = (payload[FIELD_CONTENT] as string) ?? '';
         const entry: ScratchpadEntry = { id: String(p.id) };
         if (summary) {
@@ -283,7 +283,10 @@ export class ScratchpadTool {
       if (dropped > 0 && firstDropped) {
         response.budget_truncated = { dropped };
         response.next_cursor = firstDropped.id;
-      } else if (result.next_page_offset !== null && result.next_page_offset !== undefined) {
+      } else if (
+        typeof result.next_page_offset === 'string' ||
+        typeof result.next_page_offset === 'number'
+      ) {
         response.next_cursor = String(result.next_page_offset);
       }
       const total = await this.countNotes(tenantId);

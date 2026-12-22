@@ -331,7 +331,8 @@ export async function findRuleByLabel(
   const payload: Record<string, unknown> = first.payload ?? {};
   const docId = payload['document_id'];
   // Fall back to the point id only if a legacy point lacks a stored document_id.
-  const documentId = docId !== undefined && docId !== null ? String(docId) : String(first.id);
+  const documentId =
+    typeof docId === 'string' || typeof docId === 'number' ? String(docId) : String(first.id);
   return { documentId, ...storedRuleFields(payload) };
 }
 

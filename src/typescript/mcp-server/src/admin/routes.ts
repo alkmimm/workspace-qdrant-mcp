@@ -300,7 +300,8 @@ const handleBranchCoverage: RouteHandler = async (req, res, { stateManager, sear
   }
 
   for (const project of projects.values()) {
-    const currentBranch = project.currentBranch ? String(project.currentBranch) : null;
+    const currentBranch =
+      typeof project.currentBranch === 'string' ? project.currentBranch || null : null;
     const warnings = project.warnings as string[];
     const branches = project.branches as Array<Record<string, unknown>>;
     branches.sort((a, b) => String(a.branch).localeCompare(String(b.branch)));
@@ -336,9 +337,9 @@ const handleBranchCoverage: RouteHandler = async (req, res, { stateManager, sear
 
 const handleScan: RouteHandler = async (req, res) => {
   const body = await readJsonBody(req);
-  const overrideRoot = typeof body['devRoot'] === 'string' ? (body['devRoot'] as string) : null;
+  const overrideRoot = typeof body['devRoot'] === 'string' ? body['devRoot'] : null;
   const overrideDepth =
-    typeof body['scanDepth'] === 'number' ? (body['scanDepth'] as number) : null;
+    typeof body['scanDepth'] === 'number' ? body['scanDepth'] : null;
 
   const currentSettings = loadSettings();
   const devRoot = overrideRoot ?? currentSettings.devRoot;
@@ -658,7 +659,7 @@ const handlePutGlobalIgnore: RouteHandler = async (req, res) => {
     writeError(res, 400, '`content` (string) is required');
     return;
   }
-  const content = body['content'] as string;
+  const content = body['content'];
   const stateDir = getStateDirForIgnore();
   if (!stateDir) {
     writeError(res, 500, 'WQM_DATABASE_PATH not set — cannot locate global.wqmignore');
@@ -1004,7 +1005,7 @@ const handleGetMcpLogs: RouteHandler = async (req, res) => {
     const allLines = content.split('\n').filter(l => l.trim());
     const tail = allLines.slice(-lines);
     const parsed = tail.map(l => {
-      try { return JSON.parse(l); } catch { return { msg: l }; }
+      try { return JSON.parse(l) as unknown; } catch { return { msg: l }; }
     });
     writeJson(res, 200, { lines: parsed, file: logFile, total: allLines.length });
   } catch (err) {

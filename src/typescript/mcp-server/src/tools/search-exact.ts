@@ -116,13 +116,18 @@ function mapExactResults(
 // (dedupeIdenticalBodies): exact hits are single lines, and identical lines
 // across different files (imports, common statements) are legitimate distinct
 // results, not vendored-copy noise.
+/** A payload value as text, or `undefined` when it holds nothing printable. */
+function scalarText(value: unknown): string | undefined {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+}
+
 function dedupeExactResults(results: SearchResult[]): SearchResult[] {
   const seen = new Set<string>();
   const out: SearchResult[] = [];
   const keySep = '\0';
   for (const result of results) {
-    const file = String(result.metadata?.file_path ?? result.id);
-    const line = String(result.metadata?.line_number ?? '');
+    const file = scalarText(result.metadata?.file_path) ?? result.id;
+    const line = scalarText(result.metadata?.line_number) ?? '';
     const key = `${file}${keySep}${line}${keySep}${result.content}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -753,7 +758,7 @@ async function executeAndLogSearch(
                 ...(first
                   ? {
                       sample: {
-                        file: String(first.metadata['file_path'] ?? first.id),
+                        file: scalarText(first.metadata['file_path']) ?? first.id,
                         content: first.content,
                       },
                     }

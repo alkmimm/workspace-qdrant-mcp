@@ -136,7 +136,7 @@ export class RulesTool {
         return {
           success: false,
           action: options.action,
-          message: `Unknown action: ${options.action}`,
+          message: `Unknown action: ${String(options.action)}`,
         };
     }
   }

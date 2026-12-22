@@ -1311,7 +1311,7 @@ export async function finalizeResults(
   // Drop the base-branch copy for any path the caller's branch already answered,
   // BEFORE fusion, so the stale generation cannot win on score and cannot shape
   // the ranking either. Same precedence `list` and the FTS lanes apply.
-  const resultPath = (r: SearchResult) =>
+  const resultPath = (r: SearchResult): string | undefined =>
     (r.metadata['relative_path'] ?? r.metadata['file_path']) as string | undefined;
   // Then the trunk-only entries that survive must be ones whose trunk copy IS
   // the branch's copy — not changed between the tips, not held by the branch

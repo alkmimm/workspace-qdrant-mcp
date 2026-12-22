@@ -43,6 +43,7 @@ import {
   diagnoseEmptyResult,
   EMPTY_DIAGNOSIS_PROBE_LIMIT,
   indexLagCaveat,
+  type CaseProbeResult,
 } from './empty-diagnosis.js';
 import { whitespaceSensitivityHint } from './exact-hints.js';
 import { lookupTestFlags } from './test-flag.js';
@@ -998,7 +999,7 @@ export class GrepTool {
 
   /** One fetch at a fixed depth: scoped query, then (when sound) the fallback. */
   private async fetchGrepWindowOnce(query: GrepWindowQuery, depth: number): Promise<GrepWindow> {
-    const request = (branch: string | undefined) =>
+    const request = (branch: string | undefined): ReturnType<typeof buildGrepRequest> =>
       buildGrepRequest(
         query.pattern,
         query.regex,
@@ -1153,7 +1154,7 @@ export class GrepTool {
       },
       ...(caseSensitive
         ? {
-            probeCaseInsensitive: async () => {
+            probeCaseInsensitive: async (): Promise<CaseProbeResult> => {
               const resp = await this.daemonClient.textSearch(
                 buildGrepRequest(
                   pattern,

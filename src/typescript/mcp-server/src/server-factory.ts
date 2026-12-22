@@ -49,7 +49,16 @@ function createTools(
   projectDetector: ProjectDetector,
   config: ServerConfig,
   searchDbReader: SearchDbReader
-) {
+): Pick<
+  ServerComponents,
+  | 'searchTool'
+  | 'retrieveTool'
+  | 'rulesTool'
+  | 'grepTool'
+  | 'storeTool'
+  | 'scratchpadTool'
+  | 'listTool'
+> {
   const searchTool = new SearchTool(
     qdrantConfig,
     daemonClient,

@@ -63,7 +63,7 @@ export function unwrapToolEnvelope(value: unknown): unknown {
     !('perQuery' in value) &&
     !('queries' in value)
   ) {
-    return (value as { result: unknown }).result;
+    return value.result;
   }
   return value;
 }

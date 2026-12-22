@@ -27,7 +27,6 @@ import { randomUUID } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { EventStore } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { isInitializeRequest, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 
 import type { HttpTlsOptions, HttpTransportOptions } from './server-types.js';
@@ -73,7 +72,7 @@ export class SessionEventStore implements EventStore {
     const eventId = `${++this.sequence}-${randomUUID()}`;
     this.events.set(eventId, { streamId, message });
     while (this.events.size > this.maxEvents) {
-      const oldest = this.events.keys().next().value as string | undefined;
+      const oldest = this.events.keys().next().value;
       if (oldest === undefined) break;
       this.events.delete(oldest);
     }
@@ -237,10 +236,7 @@ async function createBoundHttpServer(
 ): Promise<{ httpServer: NodeHttpServer; tlsEnabled: boolean }> {
   const tlsEnabled = options.tls !== undefined;
   const httpServer: NodeHttpServer = tlsEnabled
-    ? (createHttpsServer(
-        loadTlsCredentials(options.tls!),
-        requestHandler
-      ) as unknown as NodeHttpServer)
+    ? createHttpsServer(loadTlsCredentials(options.tls!), requestHandler)
     : createHttpServer(requestHandler);
 
   // Streamable HTTP keeps a long-lived SSE stream open for server->client
@@ -524,7 +520,7 @@ async function handleRequest(
   // Cast through Transport: StreamableHTTPServerTransport's optional-property
   // signatures do not line up with `exactOptionalPropertyTypes` inference
   // against the base interface, but the runtime contract is satisfied.
-  await mcpServer.connect(transport as unknown as Transport);
+  await mcpServer.connect(transport);
   await dispatchToTransport(req, res, transport, body);
 }
 
@@ -536,7 +532,7 @@ function getSessionId(req: IncomingMessage): string | undefined {
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) {
+  for await (const chunk of req as AsyncIterable<Buffer | string>) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   const raw = Buffer.concat(chunks).toString('utf8');
@@ -582,12 +578,12 @@ type WriteHeadForwarder = (...args: unknown[]) => ServerResponse;
  */
 function forceChunkedFraming(res: ServerResponse): void {
   const originalWriteHead = res.writeHead.bind(res) as WriteHeadForwarder;
-  res.writeHead = ((...args: unknown[]): ServerResponse => {
+  res.writeHead = (...args: unknown[]): ServerResponse => {
     if (!res.headersSent) res.removeHeader('content-length');
     const last = args.length - 1;
     if (last > 0) args[last] = withoutContentLength(args[last]);
     return originalWriteHead(...args);
-  }) as typeof res.writeHead;
+  };
 }
 
 /**
@@ -621,12 +617,12 @@ export function withoutContentLength(headers: unknown): unknown {
 function instrumentHttpResponse(req: IncomingMessage, res: ServerResponse): void {
   let recorded = false;
   const originalWriteHead = res.writeHead.bind(res) as WriteHeadForwarder;
-  res.writeHead = ((...args: unknown[]): ServerResponse => {
+  res.writeHead = (...args: unknown[]): ServerResponse => {
     const statusCode = typeof args[0] === 'number' ? args[0] : res.statusCode;
     if (!recorded) {
       recorded = true;
       recordHttpRequest(req.url, statusCode);
     }
     return originalWriteHead(...args);
-  }) as typeof res.writeHead;
+  };
 }
