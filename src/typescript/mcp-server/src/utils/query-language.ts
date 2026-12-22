@@ -42,14 +42,16 @@ const ROMANCE_DIACRITICS = /[áàâãéêíóôõúüçñ]/i;
  * would fire the gate on an English query.
  */
 const ROMANCE_WORDS = new Set([
-  'onde', 'como', 'qual', 'quais', 'quando', 'porque', 'por que', 'quem',
+  'onde', 'como', 'qual', 'quais', 'quando', 'porque', 'por', 'quem',
   'que', 'não', 'nao', 'são', 'sao', 'está', 'esta', 'estão', 'este', 'essa', 'esse', 'isso',
   'do', 'da', 'dos', 'das', 'no', 'na', 'nos', 'nas', 'ao', 'aos', 'às',
-  'pelo', 'pela', 'para', 'com', 'sem', 'sobre', 'entre',
+  'de', 'em', 'ou', 'pelo', 'pela', 'pelos', 'pelas', 'para', 'com', 'sem', 'sobre', 'entre',
   'um', 'uma', 'uns', 'umas', 'os', 'as',
   'é', 'ser', 'foi', 'tem', 'faz', 'deve', 'pode', 'usa', 'usar',
   'mais', 'menos', 'muito', 'cada', 'todo', 'toda', 'todos', 'todas',
   'arquivo', 'arquivos', 'busca', 'consulta', 'fila', 'código', 'codigo',
+  'tela', 'telas', 'cadastro', 'cadastros', 'regra', 'regras',
+  'usuário', 'usuario', 'usuários', 'usuarios', 'cliente', 'clientes',
 ]);
 
 /** English function words. Presence pushes back toward the English path. */
@@ -72,12 +74,20 @@ const ENGLISH_WORDS = new Set([
  * instead of dropping it to 1 (which would fire on English keyword queries like
  * "no cache", where `no` collides with the Portuguese article).
  *
+ * Agents mostly type Portuguese WITHOUT accents, and then the accented endings
+ * never match: "validacao de pedido alerta regra" and "cadastro de tipo de
+ * pagamento entregador" both went out untranslated. Hence the plain spellings
+ * (-cao/-coes) and two endings that carry no accent to lose (-mento, -ador/-edor
+ * and their inflections). `-ario` and the bare `-idor` are left out on purpose:
+ * they would match "scenario" and "corridor".
+ *
  * Requires 2+ leading characters so a short English word cannot BE a suffix
  * ("undo", "end"). The bar stays low because a lone morphological hit is worth
  * only one point and still has to clear the floor of 2 and outnumber the
  * English signal — "commando" on its own never routes a query.
  */
-const ROMANCE_MORPHOLOGY = /^.{2,}(ando|endo|indo|ções|ção|mente|dade|agem|ável|ível)$/u;
+const ROMANCE_MORPHOLOGY =
+  /^.{2,}(ando|endo|indo|ções|ção|coes|cao|mentos?|[ae]dor|[aei]dor(?:es|as?)|mente|dade|agem|ável|ível)$/u;
 
 /** Minimum distinct Romance function words required when no diacritic is present. */
 const ROMANCE_WORD_FLOOR = 2;
@@ -96,15 +106,22 @@ export interface QueryLanguageVerdict {
 }
 
 /**
- * Tokenize for function-word matching: lowercase, split on anything that is not
- * a letter (Unicode-aware, so accented forms survive) — identifiers like
- * `applyRRFFusion` or `SPARSE_ONLY_WEIGHT` fall apart into non-words, which is
- * exactly right here: they are evidence of neither language.
+ * A code-shaped run: it holds a digit, `_` or `@`, joins letters with a dot, or
+ * is camelCase. Split into letters, its pieces fake function words — the commit
+ * `da417de9bb02` reads as `da` + `de`, `vendas@example.com` as `com`, `in_03_rules`
+ * as `in` — so it is dropped whole: evidence of neither language.
+ */
+const CODE_SHAPED = /[\p{N}_@]|\p{L}\.\p{L}|\p{Ll}\p{Lu}/u;
+
+/**
+ * Tokenize for function-word matching: drop code-shaped runs, lowercase, split
+ * on anything that is not a letter (Unicode-aware, so accented forms survive).
  */
 function functionWordTokens(query: string): string[] {
   return query
-    .toLowerCase()
-    .split(/[^\p{L}]+/u)
+    .split(/\s+/)
+    .filter((run) => !CODE_SHAPED.test(run))
+    .flatMap((run) => run.toLowerCase().split(/[^\p{L}]+/u))
     .filter((token) => token.length > 0);
 }
 

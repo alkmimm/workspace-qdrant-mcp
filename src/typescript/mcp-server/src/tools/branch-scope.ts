@@ -10,6 +10,7 @@ import type { ProjectDetector, ProjectInfo } from '../utils/project-detector.js'
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import { getCurrentBranch } from '../utils/git-utils.js';
 import { linkedWorktreeOf } from '../utils/linked-worktrees.js';
+import { checkProjectId } from './project-id-check.js';
 import {
   getEffectiveCwd,
   getRequestContext,
@@ -22,6 +23,9 @@ export interface ProjectIdentity {
   /** Which rung resolved it (explicit id, the cwd, or the sole registered
    *  project when the cwd matched none). Absent when nothing resolved. */
   source?: ProjectResolutionSource;
+  /** Why an explicit id resolved to nothing (it names no registered project),
+   *  and what to pass instead. The caller's refusal must carry it. */
+  problem?: string;
 }
 
 export async function resolveProjectIdentity(
@@ -37,11 +41,14 @@ export async function resolveProjectIdentity(
     // then gets cross-branch results, including stale per-branch content
     // generations. (The exact/semantic paths did this lookup inline before;
     // it lives here now so every resolveProjectIdentity caller shares it.)
-    return record({
-      projectId: explicitProjectId,
-      projectPath: stateManager?.getProjectById(explicitProjectId).data?.project_path,
-      source: 'projectId',
-    });
+    //
+    // An id the registry does not hold resolves to NOTHING, so every
+    // project-scoped read takes the refusal it already has for an unresolved
+    // project. Passed through, it filtered on a tenant that does not exist and
+    // the empty answer read as a fact about the code.
+    const { projectPath, problem } = checkProjectId(explicitProjectId, stateManager);
+    if (problem) return record({ projectId: undefined, projectPath: undefined, problem });
+    return record({ projectId: explicitProjectId, projectPath, source: 'projectId' });
   }
   const projectInfo: ProjectInfo | null = await projectDetector.getProjectInfo(
     getEffectiveCwd(),

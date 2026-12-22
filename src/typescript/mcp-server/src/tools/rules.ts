@@ -72,7 +72,8 @@ export class RulesTool {
           const { resolvedProjectId, error: scopeError } = await resolveProjectScopeId(
             dupScope,
             options.projectId,
-            this.projectDetector
+            this.projectDetector,
+            this.stateManager
           );
 
           // Tenant hardening: do not run a broad duplicate search when a

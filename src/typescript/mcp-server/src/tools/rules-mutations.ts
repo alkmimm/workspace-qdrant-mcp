@@ -38,7 +38,8 @@ export async function addRule(
   const { resolvedProjectId, error } = await resolveProjectScopeId(
     scope,
     projectId,
-    projectDetector
+    projectDetector,
+    stateManager
   );
   if (error) return error;
 
@@ -78,7 +79,8 @@ export async function updateRule(
   const { resolvedProjectId, error } = await resolveProjectScopeId(
     scope,
     projectId,
-    projectDetector
+    projectDetector,
+    stateManager
   );
   if (error) return { ...error, action: 'update' };
 
@@ -112,7 +114,8 @@ export async function removeRule(
   const { resolvedProjectId, error } = await resolveProjectScopeId(
     scope,
     projectId,
-    projectDetector
+    projectDetector,
+    stateManager
   );
   if (error) return { ...error, action: 'remove' };
 

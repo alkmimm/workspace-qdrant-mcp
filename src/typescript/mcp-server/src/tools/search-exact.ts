@@ -54,7 +54,7 @@ import { lookupFileAnnotations } from './test-flag.js';
 type ExactSearchTenantResolution =
   | { kind: 'tenant'; tenantId: string; projectPath?: string | undefined }
   | { kind: 'unscoped' } // explicit `scope: 'all'` — caller asked for global FTS
-  | { kind: 'unresolved' }; // project-scope but no tenant could be found
+  | { kind: 'unresolved'; problem?: string | undefined }; // project-scope but no tenant could be found
 
 async function resolveExactSearchTenant(
   options: SearchOptions,
@@ -75,7 +75,7 @@ async function resolveExactSearchTenant(
       projectPath: identity.projectPath,
     };
   }
-  return { kind: 'unresolved' };
+  return { kind: 'unresolved', problem: identity.problem };
 }
 
 /** Map daemon text search matches to SearchResult array. */
@@ -339,7 +339,7 @@ async function widenedScopeHasExcludedMatches(
 
 /** Build the response returned when project-scope exact search has no
  * resolvable tenant. Closes F-004 (no broadening to all FTS tenants). */
-function unresolvedTenantResponse(options: SearchOptions): SearchResponse {
+function unresolvedTenantResponse(options: SearchOptions, problem?: string): SearchResponse {
   return {
     results: [],
     total: 0,
@@ -349,9 +349,10 @@ function unresolvedTenantResponse(options: SearchOptions): SearchResponse {
     collections_searched: [],
     status: 'uncertain',
     status_reason:
+      problem ??
       'Project scope requested but no project could be resolved. ' +
-      'Pass `projectId` explicitly, run from a registered project directory, ' +
-      'or set `scope: "all"` to search across every indexed tenant.',
+        'Pass `projectId` explicitly, run from a registered project directory, ' +
+        'or set `scope: "all"` to search across every indexed tenant.',
   };
 }
 
@@ -488,7 +489,7 @@ export async function searchExact(
       resultCount: 0,
       latencyMs: Date.now() - startTime,
     });
-    return unresolvedTenantResponse(options);
+    return unresolvedTenantResponse(options, resolution.problem);
   }
 
   const tenantId = resolution.kind === 'tenant' ? resolution.tenantId : undefined;
@@ -617,11 +618,7 @@ async function executeAndLogSearch(
         };
         branchWidened = true;
       } else if (options.pathExclude) {
-        widenedAllExcluded = await widenedScopeHasExcludedMatches(
-          daemonClient,
-          options,
-          tenantId
-        );
+        widenedAllExcluded = await widenedScopeHasExcludedMatches(daemonClient, options, tenantId);
       }
     }
     // NO automatic cross-project widen. A project-scoped exact search (tenantId

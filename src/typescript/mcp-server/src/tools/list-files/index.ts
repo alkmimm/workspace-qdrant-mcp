@@ -156,11 +156,17 @@ export class ListFilesTool {
     if (!projectId) {
       this.logListStart(eventId, basePath, format, limit, options.projectId, options.branch);
       const response = errorResponse(
-        'Could not detect the project. Pass `cwd` (to auto-detect the project) or the `projectId` parameter.',
+        identity.problem ??
+          'Could not detect the project. Pass `cwd` (to auto-detect the project) or the `projectId` parameter.',
         basePath,
         format
       );
-      this.finishList(eventId, response, startTime, 'unresolved_project');
+      this.finishList(
+        eventId,
+        response,
+        startTime,
+        identity.problem ? 'unknown_project' : 'unresolved_project'
+      );
       return response;
     }
 
@@ -479,7 +485,8 @@ export class ListFilesTool {
     if (branch) baseOpts.branch = branch;
     if (branch && options.fallbackBranch) {
       baseOpts.fallbackBranch = options.fallbackBranch;
-      if (options.fallbackRefusedPaths) baseOpts.fallbackRefusedPaths = options.fallbackRefusedPaths;
+      if (options.fallbackRefusedPaths)
+        baseOpts.fallbackRefusedPaths = options.fallbackRefusedPaths;
     }
     if (componentBasePaths && componentBasePaths.length > 0)
       baseOpts.componentBasePaths = componentBasePaths;

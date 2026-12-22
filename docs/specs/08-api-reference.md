@@ -370,7 +370,7 @@ graph({
     minConfidence?: number,             // "relations"/"impact"/"usages": drop nodes below this best-path confidence (0-1; 0/omit = all; >1 rejected)
     maxSamples?: number,                // "bridges": sample N sources on large graphs (0 = exact)
     minSize?: number,                   // Minimum community size for "modules" (default: 2)
-    projectId?: string,                 // Tenant (default: first active project)
+    projectId?: string,                 // Tenant id (default: the project of the caller's cwd; no other fallback)
 });
 ```
 
@@ -612,8 +612,10 @@ container where `wqm` is not on PATH.
 workspace_index({ action: "indexing_status", projectId?: string })
 ```
 
-When `projectId` is omitted, the action falls back to the first active
-project reported by the daemon's `ListProjects`. Response shape:
+When `projectId` is omitted, the project comes from `projectPath` / `projectDir` /
+`repoDir` / `cwd`, then from the request cwd. A path no registered project covers is
+an error: there is no "first active project" fallback. `project_source` names how the
+project was resolved (same values as the read tools' echo). Response shape:
 
 ```json
 {
@@ -622,6 +624,7 @@ project reported by the daemon's `ListProjects`. Response shape:
   "project_id": "5288aa13ad6c",
   "project_name": "workspace-qdrant-mcp",
   "project_root": "/run/desktop/mnt/host/c/Users/...",
+  "project_source": "cwd",
   "is_active": true,
   "indexing": {
     "pending": 1842,

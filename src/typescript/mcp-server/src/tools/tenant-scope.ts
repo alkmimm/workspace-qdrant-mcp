@@ -36,6 +36,7 @@ import type { ProjectDetector } from '../utils/project-detector.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import { TENANT_GLOBAL } from '../constants/tenants.js';
 import { resolveProjectIdentity } from './branch-scope.js';
+import { checkProjectId } from './project-id-check.js';
 
 /** Which rung of the precedence chain produced the tenant. */
 export type TenantSource = 'projectId' | 'cwd' | 'session' | 'fallback';
@@ -52,6 +53,13 @@ export interface ScopedTenant {
   projectPath?: string;
   /** Which rung resolved it — `'fallback'` means no project was resolved. */
   source: TenantSource;
+  /**
+   * Set when the explicit `projectId` names no registered project. A CREATE must
+   * refuse with it: the entry would land under a tenant no read surface looks
+   * at, and report success. Listing or removing what an id holds stays allowed —
+   * a project can be unregistered while its notes remain.
+   */
+  problem?: string;
 }
 
 export interface ResolveScopedTenantParams {
@@ -97,8 +105,11 @@ export async function resolveScopedTenant(
   const explicit =
     typeof params.explicitProjectId === 'string' ? params.explicitProjectId.trim() : '';
   if (explicit) {
-    const path = lookupProjectPath(explicit, params.stateManager);
-    return { tenantId: explicit, ...(path ? { projectPath: path } : {}), source: 'projectId' };
+    return {
+      tenantId: explicit,
+      ...checkProjectId(explicit, params.stateManager),
+      source: 'projectId',
+    };
   }
 
   try {

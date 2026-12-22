@@ -56,6 +56,8 @@ let listPoints: Array<{ id: string; payload: Record<string, unknown> }> = [DEFAU
 let listNextPageOffset: unknown = null;
 /** count() result; undefined makes count() reject (best-effort `total` path). */
 let countResult: number | undefined = undefined;
+/** When true, the exact-content lookup rejects (Qdrant unreachable). */
+let lookupFails = false;
 
 vi.mock('@qdrant/js-client-rest', () => ({
   QdrantClient: vi.fn().mockImplementation(() => ({
@@ -66,6 +68,7 @@ vi.mock('@qdrant/js-client-rest', () => ({
       // Existence pre-check (tenant + content) → 2 must entries. Echo a point
       // only when one of the matched values is a known-existing content.
       if (must.length >= 2) {
+        if (lookupFails) return Promise.reject(new Error('qdrant down'));
         const hit = must.some((c) => EXISTING_CONTENTS.has(c.match?.value as string));
         return Promise.resolve({ points: hit ? [DEFAULT_POINT] : [] });
       }
@@ -77,11 +80,13 @@ vi.mock('@qdrant/js-client-rest', () => ({
       const payload = POINTS_BY_ID[id];
       return Promise.resolve(payload ? [{ id, payload }] : []);
     }),
-    count: vi.fn().mockImplementation(() =>
-      countResult === undefined
-        ? Promise.reject(new Error('count unavailable'))
-        : Promise.resolve({ count: countResult })
-    ),
+    count: vi
+      .fn()
+      .mockImplementation(() =>
+        countResult === undefined
+          ? Promise.reject(new Error('count unavailable'))
+          : Promise.resolve({ count: countResult })
+      ),
   })),
 }));
 
@@ -113,6 +118,7 @@ describe('ScratchpadTool', () => {
     listPoints = [DEFAULT_POINT];
     listNextPageOffset = null;
     countResult = undefined;
+    lookupFails = false;
     sm = mockStateManager();
     detector = mockProjectDetector();
     tool = new ScratchpadTool({ qdrantUrl: 'http://localhost:6333' }, sm, detector);
@@ -183,6 +189,76 @@ describe('ScratchpadTool', () => {
       tags: ['t'],
     });
     expect(sm.upsertScratchpadMirror).toHaveBeenCalledTimes(1);
+  });
+
+  it('update keeps the title and tags it was not given', async () => {
+    // The daemon writes a new point and evicts the old one, so a field left out
+    // of the payload is erased (reported twice by agents).
+    const res = await tool.execute({
+      action: 'update',
+      content: 'old text',
+      newContent: 'new text',
+      projectId: 't1',
+    });
+
+    expect(res.success).toBe(true);
+    expect(enqueueCall(sm)[4]).toMatchObject({ title: 'T', tags: ['x'] });
+    expect(sm.upsertScratchpadMirror).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'T', tags: '["x"]' })
+    );
+  });
+
+  it('update replaces only the field it was given, and an empty value clears it', async () => {
+    const update = { action: 'update', content: 'old text', newContent: 'n', projectId: 't1' };
+    await tool.execute({ ...update, title: 'New' } as never);
+    await tool.execute({ ...update, title: '', tags: [] } as never);
+
+    const calls = vi.mocked(sm.enqueueUnified).mock.calls;
+    expect(calls[0]?.[4]).toMatchObject({ title: 'New', tags: ['x'] });
+    expect(calls[1]?.[4]).not.toHaveProperty('title');
+    expect(calls[1]?.[4]).not.toHaveProperty('tags');
+  });
+
+  it('update refuses rather than erase metadata it could not read', async () => {
+    lookupFails = true;
+    const update = { action: 'update', content: 'old text', newContent: 'n', projectId: 't1' };
+
+    const partial = await tool.execute({ ...update, title: 'T2' } as never);
+    expect(partial.success).toBe(false);
+    expect(partial.message).toMatch(/title and tags could not be read/);
+    expect(sm.enqueueUnified).not.toHaveBeenCalled();
+
+    // Nothing to lose when the caller states both.
+    const full = await tool.execute({ ...update, title: 'T2', tags: ['a'] } as never);
+    expect(full.success).toBe(true);
+  });
+
+  it('delete still goes through when the lookup fails', async () => {
+    lookupFails = true;
+    const res = await tool.execute({ action: 'delete', content: 'a note', projectId: 't1' });
+    expect(res.success).toBe(true);
+  });
+
+  it('an empty list keeps the unresolved-project caveat in summary mode', async () => {
+    // Summary is the default, and its how-to line used to overwrite the caveat.
+    listPoints = [];
+    vi.mocked(detector.getProjectInfo).mockResolvedValue(null);
+    const res = await tool.execute({ action: 'list' });
+    expect(res.count).toBe(0);
+    expect(res.hint).toMatch(/not evidence/i);
+  });
+
+  it('an empty list for an unregistered projectId says the id is wrong', async () => {
+    listPoints = [];
+    Object.assign(sm, {
+      getProjectById: vi.fn(() => ({ status: 'ok', data: null })),
+      listAllProjects: vi.fn(() => ({
+        status: 'ok',
+        data: [{ project_id: 'a1b2c3d4e5f6', project_path: '/repos/acme-shop' }],
+      })),
+    });
+    const res = await tool.execute({ action: 'list', projectId: 'acme-shop' });
+    expect(res.hint).toContain('"a1b2c3d4e5f6" (/repos/acme-shop)');
   });
 
   it('update without newContent is rejected', async () => {

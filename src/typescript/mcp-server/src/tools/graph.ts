@@ -93,9 +93,10 @@ async function resolveTenantIdentity(
   // an unresolvable cwd it picked an arbitrary (wrong) project and returned its
   // graph silently. Fail loudly instead.
   throw new Error(
-    'Could not resolve a project for `graph`. Pass `projectId` (the tenant_id), ' +
-      'or pass `cwd` (your absolute working directory) so the project can be ' +
-      'auto-detected. (graph no longer guesses the first active project.)'
+    detected.problem ??
+      'Could not resolve a project for `graph`. Pass `projectId` (the tenant_id), ' +
+        'or pass `cwd` (your absolute working directory) so the project can be ' +
+        'auto-detected. (graph no longer guesses the first active project.)'
   );
 }
 

@@ -123,6 +123,7 @@ export async function storeUrl(
       sessionProjectId: sessionState.projectId,
       stateManager,
     });
+    if (scoped.problem) return { success: false, message: scoped.problem, collection };
   }
   const tenantId = scoped ? scoped.tenantId : (libraryTenant as string);
   const payload = buildUrlPayload(url, libraryName, title);
@@ -226,6 +227,8 @@ export async function storeScratchpad(
     sessionProjectId: sessionState.projectId,
     stateManager,
   });
+  if (scoped.problem)
+    return { success: false, message: scoped.problem, collection: COLLECTION_SCRATCHPAD };
   const origin = await resolveScratchpadOrigin({
     explicitBranch: args?.['branch'] as string | undefined,
     sessionState,

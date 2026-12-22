@@ -67,11 +67,15 @@ import { FIELD_BASE_POINT, FIELD_BRANCH, FIELD_TENANT_ID } from '../common/nativ
  * refuse, mirroring the same guard the other read tools already have: grep
  * ("Could not detect the project…"), search_exact (F-004), retrieve (F-011/F-002),
  * list, and graph. A project-scoped search never falls back to all tenants.
+ *
+ * `problem` replaces the generic wording when the caller DID name a project and
+ * the registry does not hold that id.
  */
 export function unresolvedProjectResponse(
   query: string,
   mode: SearchMode,
-  scope: SearchScope
+  scope: SearchScope,
+  problem?: string
 ): SearchResponse {
   return {
     results: [],
@@ -82,12 +86,15 @@ export function unresolvedProjectResponse(
     collections_searched: [],
     status: 'uncertain',
     status_reason:
+      problem ??
       'Project scope requested but no project could be resolved from this request. A ' +
-      'project-scoped search does NOT fall back to searching every indexed project — that ' +
-      "would cross tenant boundaries silently and surface another repo's code. Pass `cwd` " +
-      '(your absolute working directory, so the project auto-detects) or `projectId` explicitly, ' +
-      'or set `scope: "all"` to search across every repository on purpose.',
-    hint: `No project resolved — pass \`cwd\` or \`projectId\`. A project-scoped search will not silently search other repos. See ${helpRef('http')}.`,
+        'project-scoped search does NOT fall back to searching every indexed project — that ' +
+        "would cross tenant boundaries silently and surface another repo's code. Pass `cwd` " +
+        '(your absolute working directory, so the project auto-detects) or `projectId` explicitly, ' +
+        'or set `scope: "all"` to search across every repository on purpose.',
+    hint:
+      problem ??
+      `No project resolved — pass \`cwd\` or \`projectId\`. A project-scoped search will not silently search other repos. See ${helpRef('http')}.`,
   };
 }
 
@@ -207,6 +214,8 @@ export interface ProjectContextResolution {
   /** Active base-point count when degraded — useful for the caller's
    *  `status_reason` message. */
   basePointsActiveCount?: number;
+  /** Why the explicit `projectId` resolved to nothing, when it did. */
+  projectProblem?: string;
 }
 
 /** Resolve current project ID and base_points for instance-aware filtering. */
@@ -218,6 +227,7 @@ export async function resolveProjectContext(
 ): Promise<ProjectContextResolution> {
   let currentProjectId = projectId;
   let projectPath: string | undefined;
+  let projectProblem: string | undefined;
   if (scope === 'project') {
     const identity = await resolveProjectIdentity(
       projectDetector,
@@ -227,6 +237,7 @@ export async function resolveProjectContext(
     );
     currentProjectId = identity.projectId;
     projectPath = identity.projectPath;
+    projectProblem = identity.problem;
   }
 
   const currentBranch = resolveEffectiveBranch({
@@ -272,6 +283,7 @@ export async function resolveProjectContext(
     }
   }
   const result: ProjectContextResolution = { currentProjectId, currentBranch, basePoints };
+  if (projectProblem) result.projectProblem = projectProblem;
   if (basePointsDegraded) {
     result.basePointsDegraded = true;
     if (basePointsActiveCount !== undefined) {

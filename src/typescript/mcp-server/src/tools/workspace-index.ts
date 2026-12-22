@@ -24,6 +24,8 @@ import {
   type BranchCoverageProbe,
   type BranchCoverageReport,
 } from './branch-coverage.js';
+import { projectEcho, type ProjectSource } from './project-echo.js';
+import { unknownProjectIdMessage } from './project-id-check.js';
 import {
   defaultRegistryPath,
   runAbandonAgentBranch,
@@ -330,24 +332,37 @@ function formatEtaSeconds(seconds: number): string {
  * Args:
  *   - `projectId` (optional): explicit tenant. If missing, resolve the current
  *     repo via ProjectDetector using projectPath/projectDir/repoDir/cwd or the
- *     effective request cwd, then fall back to the first active daemon project.
+ *     effective request cwd.
+ *
+ * Deliberately NO "first active project" fallback, for the reason `graph` lost
+ * its own: asked about a folder no project covers, it answered with whichever
+ * project came first, `success:true` and nothing to tell the two apart (field
+ * feedback 2026-12-21: `acme-shop-worktrees` answered as `billing-api`).
  */
 async function resolveProjectIdForStatus(
   args: JsonObject,
-  daemonClient: DaemonClient,
   projectDetector: ProjectDetector | undefined
-): Promise<{ projectId?: string; error?: string }> {
+): Promise<{ projectId?: string; source?: ProjectSource; error?: string }> {
   const explicitProjectId = stringArg(args, 'projectId');
-  if (explicitProjectId) return { projectId: explicitProjectId };
+  if (explicitProjectId) return { projectId: explicitProjectId, source: 'projectId' };
 
+  const givenPath = stringArg(args, 'projectPath', ['projectDir', 'repoDir', 'cwd']);
+  const projectPath = givenPath ?? getEffectiveCwd();
   if (projectDetector) {
-    const projectPath =
-      stringArg(args, 'projectPath', ['projectDir', 'repoDir', 'cwd']) ?? getEffectiveCwd();
     try {
       const info = await projectDetector.getProjectInfo(projectPath, false, {
         fallbackToSoleProject: true,
       });
-      if (info?.projectId) return { projectId: info.projectId };
+      if (info?.projectId) {
+        const inferred = projectEcho({
+          projectId: info.projectId,
+          source: info.resolvedBy ?? 'cwd',
+        }).project_source;
+        // A path named on THIS call is the caller's own, whatever cwd the
+        // session happens to remember.
+        const source = givenPath && info.resolvedBy === undefined ? 'cwd' : inferred;
+        return { projectId: info.projectId, ...(source ? { source } : {}) };
+      }
     } catch (err) {
       return {
         error: `Failed to resolve current project: ${err instanceof Error ? err.message : String(err)}`,
@@ -355,20 +370,27 @@ async function resolveProjectIdForStatus(
     }
   }
 
-  try {
-    const projects = await daemonClient.listProjects({ active_only: true });
-    const first = projects.projects[0];
-    if (first) return { projectId: first.project_id };
-  } catch (err) {
-    return {
-      error: `Failed to enumerate active projects: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
   return {
     error:
-      'No projectId provided and no current/active project found. Pass `projectId` or `cwd`/`repoDir` explicitly, or register a project first.',
+      `No registered project covers "${projectPath}". Pass \`cwd\` (an absolute path inside the ` +
+      'repo) or `projectId`; workspace_index {action:"list_projects"} lists the registered ones.',
   };
+}
+
+/** The refusal for an id the daemon does not know, naming the one to pass when it can. */
+async function unregisteredProjectError(
+  projectId: string,
+  daemonClient: DaemonClient
+): Promise<string> {
+  try {
+    const { projects } = await daemonClient.listProjects({});
+    return unknownProjectIdMessage(
+      projectId,
+      projects.map((p) => ({ projectId: p.project_id, projectPath: p.project_root }))
+    );
+  } catch {
+    return unknownProjectIdMessage(projectId, []);
+  }
 }
 
 async function handleIndexingStatus(
@@ -379,7 +401,7 @@ async function handleIndexingStatus(
   probeQdrantPointCount?: (tenantId: string) => Promise<number | null>,
   branchCoverage?: BranchCoverageProbe
 ): Promise<unknown> {
-  const resolved = await resolveProjectIdForStatus(args, daemonClient, projectDetector);
+  const resolved = await resolveProjectIdForStatus(args, projectDetector);
 
   if (!resolved.projectId) {
     return {
@@ -398,7 +420,7 @@ async function handleIndexingStatus(
         success: false,
         action: actionLabel,
         project_id: projectId,
-        error: 'Project not registered with daemon',
+        error: await unregisteredProjectError(projectId, daemonClient),
       };
     }
     const pending = status.pending_count ?? 0;
@@ -536,6 +558,7 @@ async function handleIndexingStatus(
       project_id: projectId,
       project_name: status.project_name,
       project_root: status.project_root,
+      ...(resolved.source ? { project_source: resolved.source } : {}),
       // Daemon session-activity projection: `watch_folders.is_active` is the
       // COUNT of live MCP sessions for this tenant (see priority_manager), used
       // for dequeue priority — NOT an indexing-health signal. `false` here just

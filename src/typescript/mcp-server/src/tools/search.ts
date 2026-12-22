@@ -199,6 +199,7 @@ export class SearchTool {
     effectiveBranch: string | undefined;
     basePointsDegraded: boolean;
     basePointsActiveCount: number | undefined;
+    projectProblem: string | undefined;
   }> {
     const searchStartMs = Date.now();
     const resolution = await resolveProjectContext(
@@ -227,6 +228,7 @@ export class SearchTool {
       effectiveBranch,
       basePointsDegraded: resolution.basePointsDegraded ?? false,
       basePointsActiveCount: resolution.basePointsActiveCount,
+      projectProblem: resolution.projectProblem,
     };
   }
 
@@ -339,6 +341,7 @@ export class SearchTool {
       effectiveBranch,
       basePointsDegraded,
       basePointsActiveCount,
+      projectProblem,
     } = await this.resolveContextAndLog(
       options,
       options.query,
@@ -354,7 +357,7 @@ export class SearchTool {
     // retrieve / list / graph all already refuse here — the semantic path was the
     // lone gap. Explicit scope:"all"/"global" is unaffected (it intends no tenant).
     if (scope === 'project' && !currentProjectId) {
-      return unresolvedProjectResponse(options.query, mode, scope);
+      return unresolvedProjectResponse(options.query, mode, scope, projectProblem);
     }
     const concreteEffective = concreteBranchFilter(effectiveBranch);
     let fallbackBranch: string | undefined;
