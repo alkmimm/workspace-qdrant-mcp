@@ -57,10 +57,12 @@ need a local Rust/cargo toolchain, a local ONNX Runtime, or a host `npm` build.
 `docker/Dockerfile.memexd` builds the daemon (Rust + statically-linked ONNX) and
 the root `Dockerfile` compiles the TypeScript MCP server and the Rust node addon.
 
-> **GitHub Actions are DISABLED on this fork — the container build IS the CI.**
-> Never treat a check under `.github/workflows/` as covering anything: nothing
-> there runs, and a gate added there is dead on arrival. When you add or fix a
-> check, wire it into the container build in the same change.
+> **The container build IS the CI on this fork.** On GitHub only the `CI`
+> workflow runs (pushes and PRs to `main`; the others are disabled), and it does
+> not gate anything: `main` has no required checks and a deploy never reads its
+> result. Never treat a check that lives only under `.github/workflows/` as
+> covering the running stack. When you add or fix a check, wire it into the
+> container build in the same change.
 
 The local CI has **two tiers**. Know which one your check belongs in:
 

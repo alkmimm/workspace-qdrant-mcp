@@ -21,8 +21,8 @@ echo ""
 #
 # The REFERENCE is the version the real build uses, not a workflow constant.
 # This originally compared `ORT_VERSION:` across .github/workflows/ only —
-# which on this fork validates nothing, because GitHub Actions are disabled and
-# the container build is the CI. Worse, it PASSED when it found no declarations
+# which on this fork validates nothing that is deployed, because the container
+# build is the CI. Worse, it PASSED when it found no declarations
 # at all, so it would have reported "OK" from inside an image where
 # .github/ is not even in the build context.
 #

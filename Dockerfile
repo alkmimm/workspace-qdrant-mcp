@@ -87,9 +87,8 @@ COPY src/typescript/mcp-server/ src/typescript/mcp-server/
 # fails only at runtime with "Unknown method". Sharing one proto (above) fixes
 # schema drift but cannot fix a wrong string, so the check still earns its keep.
 #
-# It runs HERE, in the image build, because this fork's GitHub Actions are
-# disabled — the container build IS the CI. The check previously lived only in
-# .github/workflows/ci.yml and therefore never ran at all.
+# It runs HERE, in the image build, because the container build IS this fork's
+# CI: a red GitHub run does not stop a deploy, a failed image build does.
 COPY scripts/check-proto-consistency.sh scripts/check-proto-consistency.sh
 RUN bash scripts/check-proto-consistency.sh
 

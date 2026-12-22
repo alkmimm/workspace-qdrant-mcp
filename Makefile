@@ -129,7 +129,7 @@ help:
 	@echo "  build-images     docker compose build mcp memexd"
 	@echo "  mcp-rebuild      rebuild + recreate ONLY the mcp container"
 	@echo "  memexd-recreate  recreate memexd (picks up env changes from docker/.env)"
-	@echo "  validate         LOCAL CI (GitHub Actions are disabled): clippy -D warnings +"
+	@echo "  validate         LOCAL CI (the one that gates a deploy): clippy -D warnings +"
 	@echo "                   hermetic test gates. Run before pushing. The cheap static"
 	@echo "                   checks (fmt/path-discipline/versions) already run in every build."
 	@echo "------------------------------------------------------------"
@@ -395,7 +395,7 @@ memexd-recreate: check-env
 	@cd "$(REPO)" && $(COMPOSE) up -d --force-recreate memexd
 
 # ── Local CI gate ────────────────────────────────────────────────────────────
-# GitHub Actions are disabled on this fork, so THIS is the CI. Two tiers:
+# A deploy never reads the GitHub `CI` result, so THIS is the CI. Two tiers:
 #
 #   static-checks  cheap (seconds): cargo fmt --check, path discipline,
 #                  canonicalize markers, hooks .claude paths, ONNX/tree-sitter

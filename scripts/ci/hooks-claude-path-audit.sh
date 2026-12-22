@@ -11,10 +11,9 @@
 # Comment lines are exempt: prose may legitimately mention the path.
 #
 # Extracted verbatim from the `hooks-claude-path-audit` job in
-# .github/workflows/ci.yml. That workflow does NOT run on this fork (GitHub
-# Actions are disabled — the container build is the CI), so the check lived
-# nowhere; it now runs in docker/Dockerfile.memexd, which builds the CLI that
-# owns this module.
+# .github/workflows/ci.yml. No deploy of this fork waits for that workflow (the
+# container build is the CI), so it also runs in docker/Dockerfile.memexd, which
+# builds the CLI that owns this module.
 #
 # Usage: bash scripts/ci/hooks-claude-path-audit.sh [<project_root>]
 

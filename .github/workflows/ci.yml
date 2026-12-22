@@ -26,6 +26,10 @@ on:
         description: Run only the Rust Linux check
         type: boolean
         default: false
+      macos:
+        description: Also run the Rust check on macOS
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -130,7 +134,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.linux_only && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+        # macOS only by manual dispatch: its runner is often not assigned, which
+        # cancels the job and marks every run failed whatever the code did.
+        os: ${{ fromJSON(inputs.macos && !inputs.linux_only && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -203,7 +209,7 @@ jobs:
         working-directory: src/typescript/mcp-server
         run: npm run build
 
-      - name: Lint — path-discipline rule (src/common/paths.ts)
+      - name: Lint
         working-directory: src/typescript/mcp-server
         # Same gate as the root Dockerfile. After the build: the typed rules
         # need the generated src/build-info.ts. Covers the ban on
