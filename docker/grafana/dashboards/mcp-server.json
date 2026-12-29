@@ -692,8 +692,8 @@
     {
       "id": 11,
       "type": "timeseries",
-      "title": "MCP Events (24h, by op & actor) + Project-Resolution Misses",
-      "description": "MCP read-tool event volume by op and actor, plus project-resolution misses (agent forgot cwd / unresolved tenant) over the last 24h. actor=\"claude\" is real agent traffic; actor=\"user\" is the eval/benchmark harness + CLI. Sampled from search_events.",
+      "title": "MCP Events (24h, by op & actor) + Searches Without an Answer",
+      "description": "MCP read-tool event volume by op and actor, plus the reads that got no answer over the last 24h: no project was resolved (unresolved_*: agent forgot cwd / unresolved tenant), or a backend such as Qdrant failed (error). actor=\"claude\" is real agent traffic; actor=\"user\" is the eval/benchmark harness + CLI. Sampled from search_events.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

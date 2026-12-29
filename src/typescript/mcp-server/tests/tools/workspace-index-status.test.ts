@@ -1,11 +1,16 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { describe, it, expect, vi } from 'vitest';
 
 import { handleWorkspaceIndex } from '../../src/tools/workspace-index.js';
+import { routeTool } from '../../src/tool-dispatcher.js';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
+import type { ServerComponents } from '../../src/server-factory.js';
+import type { SessionState } from '../../src/server-types.js';
 import type { ProjectDetector } from '../../src/utils/project-detector.js';
 import { runWithRequestContext } from '../../src/utils/request-context.js';
 
@@ -525,6 +530,7 @@ describe('workspace_index status resolution', () => {
     expect(probe).toHaveBeenCalledWith('367157a01d98');
     expect(result).not.toHaveProperty('degraded');
     expect(result).toMatchObject({ qdrant_points: 1933, indexing: { state: 'complete' } });
+    expect(result.summary).not.toContain('not checked');
   });
 
   it('skips the Qdrant cross-check while indexing is still in flight', async () => {
@@ -576,7 +582,34 @@ describe('workspace_index status resolution', () => {
       probe
     )) as Record<string, unknown>;
 
-    expect(result).toMatchObject({ success: true });
+    expect(result).toMatchObject({ success: true, indexing: { state: 'complete' } });
     expect(result).not.toHaveProperty('degraded');
+    expect(result.summary).toMatch(
+      /^Indexing complete .* · vector store not checked, search may not work: qdrant unreachable$/
+    );
+  });
+
+  it('says so when Qdrant is stopped, through the dispatcher', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined); // the client's version check
+    const closed = createServer();
+    await new Promise<void>((done) => closed.listen(0, '127.0.0.1', done));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((done) => closed.close(done));
+    const { daemon } = makeDaemon('367157a01d98');
+
+    const result = (await routeTool(
+      'workspace_index',
+      { action: 'indexing_status', projectId: '367157a01d98' },
+      {
+        daemonClient: Object.assign(daemon, {
+          logSearchEvent: vi.fn().mockResolvedValue(undefined),
+          updateSearchEvent: vi.fn().mockResolvedValue(undefined),
+        }),
+        qdrantConfig: { qdrantUrl: `http://127.0.0.1:${port}` },
+      } as unknown as ServerComponents,
+      {} as SessionState
+    )) as Record<string, unknown>;
+
+    expect(result.summary).toMatch(/^Indexing complete .* Qdrant is unreachable \(.*ECONNREFUSED/);
   });
 });

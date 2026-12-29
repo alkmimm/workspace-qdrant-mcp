@@ -54,7 +54,10 @@ export interface ComparableQueryRun {
 
 export interface ComparableReport {
   queries: readonly ComparableQueryRun[];
-  summary: { modes: Partial<Record<BenchmarkMode, { recallAt10: number }>> };
+  summary: {
+    modes: Partial<Record<BenchmarkMode, { recallAt10: number }>>;
+    semanticVerdict?: { grade: string; reasons: readonly string[] };
+  };
 }
 
 /** Default rank-regression tolerance for {@link compareBenchmarkReports}. */
@@ -142,7 +145,8 @@ export interface CompareOptions {
  *
  * Throws when the requested mode is absent from either report — a silent
  * fallback to another mode would compare two different things and report it as
- * a result.
+ * a result — and when the searches of either did not complete, which would pass
+ * a stopped Qdrant for a ranking that got worse.
  */
 export function compareBenchmarkReports(
   baseline: ComparableReport,
@@ -151,6 +155,13 @@ export function compareBenchmarkReports(
 ): BenchmarkComparison {
   const mode = options.mode ?? 'semantic';
   const maxRankRegression = options.maxRankRegression ?? DEFAULT_MAX_RANK_REGRESSION;
+
+  for (const [side, { summary }] of Object.entries({ baseline, variant })) {
+    if (summary.semanticVerdict?.grade === 'unknown') {
+      const reasons = summary.semanticVerdict.reasons.join('; ');
+      throw new Error(`The ${side} report has no score to compare: ${reasons}`);
+    }
+  }
 
   const baselineById = indexById(baseline.queries, 'baseline');
   const variantById = indexById(variant.queries, 'variant');

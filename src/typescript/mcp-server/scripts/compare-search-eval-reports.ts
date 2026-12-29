@@ -26,6 +26,7 @@ import { parseArgs } from 'node:util';
 import {
   assessComparison,
   compareBenchmarkReports,
+  type BenchmarkComparison,
   type ComparableReport,
 } from '../src/benchmarks/compare.js';
 import {
@@ -107,10 +108,15 @@ function main(): void {
   const baseline = loadSide(positionals[0]!, mode);
   const variant = loadSide(positionals[1]!, mode);
 
-  const comparison = compareBenchmarkReports(baseline, variant, {
-    mode,
-    ...(maxRankRegression !== undefined ? { maxRankRegression } : {}),
-  });
+  let comparison: BenchmarkComparison;
+  try {
+    comparison = compareBenchmarkReports(baseline, variant, {
+      mode,
+      ...(maxRankRegression !== undefined ? { maxRankRegression } : {}),
+    });
+  } catch (error) {
+    usageError(error instanceof Error ? error.message : String(error));
+  }
   const assessment = assessComparison(comparison, {
     ...(alpha !== undefined ? { alpha } : {}),
   });

@@ -1,13 +1,15 @@
 /**
  * Path-based result shaping shared by the semantic and exact search paths:
  *
+ *  - {@link keepResultsInScope} — every filter a fetched result still has to pass,
+ *    for the ranked search and for its text fallback.
  *  - {@link filterResultsByPathExclude} — a HARD, per-call filter (`pathExclude`
  *    glob) that drops any hit under a path, complementing the `pathGlob` include.
  *  - {@link applyPathDerank} — a SOFT, deployment-default penalty
  *    (`WQM_SEARCH_DERANK`) that only reorders: it multiplies the RANKING score of
  *    a legacy path so it sinks below live code but stays findable.
  *
- * Both live here (not in search-helpers) so search-exact can reuse the exclude
+ * They live here (not in search-helpers) so search-exact can reuse the exclude
  * without importing the whole finalize pipeline (avoids an import cycle).
  *
  * ## The worktree-origin shape (single home for this rationale)
@@ -41,9 +43,12 @@
  * two surfaces consistent until the daemon stops persisting worktree paths.
  */
 
-import type { SearchResult, DerankConfig } from './search-types.js';
+import type { SearchOptions, SearchResult, DerankConfig } from './search-types.js';
+import { dropFallbackDuplicatesByPath } from './branch-scope.js';
+import { admitFallbackEntries } from './fallback-guard.js';
 import {
   matchesPathExclude,
+  matchesPathInclude,
   isWorktreeSubtreePath,
   worktreeSubpathOf,
   worktreeNameOf,
@@ -102,6 +107,26 @@ export function isForeignWorktreePath(
   return worktreeNameOf(path) !== callerWorktree;
 }
 
+/** The `pathGlob` include, matched in full: Qdrant only gets a text hint taken from it. */
+function filterResultsByPathGlob(
+  results: SearchResult[],
+  pathGlob: string | undefined
+): SearchResult[] {
+  if (!pathGlob) return results;
+  return results.filter((result) => {
+    const relativePath =
+      typeof result.metadata['relative_path'] === 'string'
+        ? result.metadata['relative_path']
+        : undefined;
+    const filePath =
+      typeof result.metadata['file_path'] === 'string' ? result.metadata['file_path'] : undefined;
+    return (
+      (relativePath !== undefined && matchesPathInclude(relativePath, pathGlob)) ||
+      (filePath !== undefined && matchesPathInclude(filePath, pathGlob))
+    );
+  });
+}
+
 /**
  * Drop every result whose path matches the `pathExclude` glob, PLUS — for a
  * main-tenant caller — any result whose ABSOLUTE path lies under another
@@ -151,6 +176,37 @@ export function filterResultsByPathExclude(
         )
       : true;
   });
+}
+
+/**
+ * Keep what the caller asked for among the results Qdrant returned: the paths it named,
+ * and its own branch's copy of each file.
+ *
+ * The branch widening in `branchFilterClause` is a plain OR, so a file changed on the
+ * caller's branch comes back twice — current and base-branch generation. The base-branch
+ * copy goes for any path the caller's branch already answered: same precedence `list` and
+ * the FTS lanes apply. The trunk-only entries that survive must then be ones whose trunk
+ * copy IS the branch's copy — not changed between the tips, not held by the branch (see
+ * fallback-guard): a file the branch deleted or changed is never filled.
+ */
+export async function keepResultsInScope(
+  results: SearchResult[],
+  options: SearchOptions
+): Promise<SearchResult[]> {
+  const pathOf = (r: SearchResult): string | undefined =>
+    metadataPath(r, 'relative_path') ?? metadataPath(r, 'file_path');
+  const branchOf = (r: SearchResult): unknown => r.metadata['branch'];
+  const onPath = filterResultsByPathExclude(
+    filterResultsByPathGlob(results, options.pathGlob),
+    options.pathExclude,
+    options.pathGlob
+  );
+  return admitFallbackEntries(
+    dropFallbackDuplicatesByPath(onPath, options.branch, options.fallbackBranch, pathOf, branchOf),
+    options.fallbackGuard,
+    pathOf,
+    branchOf
+  );
 }
 
 /**

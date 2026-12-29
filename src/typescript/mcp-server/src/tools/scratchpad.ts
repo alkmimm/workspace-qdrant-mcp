@@ -18,6 +18,7 @@
 
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import { getQdrantClient } from '../clients/qdrant-client-factory.js';
+import { describeQdrantError } from '../clients/qdrant-error.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { ProjectDetector } from '../utils/project-detector.js';
 import { randomUUID } from 'node:crypto';
@@ -305,7 +306,7 @@ export class ScratchpadTool {
       return {
         success: false,
         action: 'list',
-        message: `Failed to list scratchpad entries: ${error instanceof Error ? error.message : 'unknown error'}`,
+        message: `Failed to list scratchpad entries: ${describeQdrantError(error)}`,
       };
     }
   }
@@ -371,22 +372,19 @@ export class ScratchpadTool {
    * Resolve a note's current content from its Qdrant point id (the `id` from
    * `scratchpad list` / a search hit). Tenant-checked: a point belonging to a
    * different tenant resolves as not-found rather than leaking a cross-project
-   * mutation. Returns undefined when the point is missing or unreadable.
+   * mutation. Returns undefined when there is no such note, and throws when
+   * Qdrant could not say.
    */
   private async contentById(tenantId: string, id: string): Promise<string | undefined> {
-    try {
-      const points = await this.qdrantClient.retrieve(COLLECTION_SCRATCHPAD, {
-        ids: [id],
-        with_payload: true,
-      });
-      const payload = points[0]?.payload as Record<string, unknown> | undefined;
-      if (!payload) return undefined;
-      if ((payload[FIELD_TENANT_ID] as string | undefined) !== tenantId) return undefined;
-      const content = payload[FIELD_CONTENT] as string | undefined;
-      return content?.trim() ? content.trim() : undefined;
-    } catch {
-      return undefined;
-    }
+    const points = await this.qdrantClient.retrieve(COLLECTION_SCRATCHPAD, {
+      ids: [id],
+      with_payload: true,
+    });
+    const payload = points[0]?.payload as Record<string, unknown> | undefined;
+    if (!payload) return undefined;
+    if ((payload[FIELD_TENANT_ID] as string | undefined) !== tenantId) return undefined;
+    const content = payload[FIELD_CONTENT] as string | undefined;
+    return content?.trim() ? content.trim() : undefined;
   }
 
   /**
@@ -403,19 +401,19 @@ export class ScratchpadTool {
     if (verbatim) return { content: verbatim };
     const id = options.id?.trim();
     if (id) {
-      const content = await this.contentById(tenantId, id);
-      if (content !== undefined) return { content };
-      return {
-        response: {
-          success: false,
-          action,
-          message:
-            `No scratchpad entry with point id "${id}" was found for ${tenantId}. ` +
-            'Get the id from `scratchpad list` — note that ids are content-derived, ' +
-            "so a prior update changes the note's id.",
-          tenant_id: tenantId,
-        },
-      };
+      let message =
+        `No scratchpad entry with point id "${id}" was found for ${tenantId}. ` +
+        'Get the id from `scratchpad list` — note that ids are content-derived, ' +
+        "so a prior update changes the note's id.";
+      try {
+        const content = await this.contentById(tenantId, id);
+        if (content !== undefined) return { content };
+      } catch (error) {
+        message =
+          `Could not read the scratchpad entry with point id "${id}", so nothing ` +
+          `was changed: ${describeQdrantError(error)}`;
+      }
+      return { response: { success: false, action, message, tenant_id: tenantId } };
     }
     return {
       response: {

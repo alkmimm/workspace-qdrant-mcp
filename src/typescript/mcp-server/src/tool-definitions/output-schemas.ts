@@ -43,7 +43,7 @@ export const SEARCH_OUTPUT_SCHEMA = {
     mode: { type: 'string' },
     scope: { type: 'string' },
     collections_searched: { type: 'array', items: { type: 'string' } },
-    hint: { type: 'string', description: 'In-band next-tool hint (graph), present only for symbol hits' },
+    hint: { type: 'string', description: 'What to do next, or why the answer is empty or incomplete' },
     budget_truncated: {
       type: 'object',
       additionalProperties: true,

@@ -6,6 +6,8 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { FallbackGuard } from '../../src/tools/fallback-guard.js';
+import { buildFilter } from '../../src/tools/search-filters.js';
 import { fallbackSearch } from '../../src/tools/search-qdrant.js';
 import {
   PROJECTS_COLLECTION,
@@ -105,6 +107,100 @@ describe('fallbackSearch — tenant isolation (F-001)', () => {
     // libraries collection is only filtered when libraryName is set; with
     // no libraryName + no projectId, project-scope refuses libraries too.
     expect(response.status_reason).toContain(LIBRARIES_COLLECTION);
+    expect(response.collections_searched).toEqual([]);
+  });
+
+  it.each(['global', 'all'] as const)('needs no project for scope=%s', async (scope) => {
+    const filters: unknown[] = [];
+    const client = makeMockClient(async (_collection, request) => {
+      filters.push(request['filter']);
+      return { points: [{ id: '1', payload: { content: 'the needle', tenant_id: 'any' } }] };
+    });
+
+    const response = await fallbackSearch(client, makeOptions({ scope }), [PROJECTS_COLLECTION], {
+      currentProjectId: undefined,
+      basePoints: undefined,
+    });
+
+    expect(filters).toEqual([undefined]);
+    expect(response.results).toHaveLength(1);
+    expect(response.collections_searched).toEqual([PROJECTS_COLLECTION]);
+    expect(response.status_reason).not.toContain('unresolved');
+  });
+
+  it.each(['project', 'global', 'all'] as const)(
+    'asks Qdrant for what a ranked search would ask (scope=%s)',
+    async (scope) => {
+      const narrowing = {
+        scope,
+        branch: 'feature',
+        fallbackBranch: 'main',
+        fileType: 'code',
+        libraryName: 'docs',
+        tag: 'a',
+        tags: ['b'],
+        component: 'cli',
+        pathGlob: 'src/**',
+        excludeTests: true,
+      };
+      const filters: Record<string, unknown> = {};
+      const client = makeMockClient(async (collection, request) => {
+        filters[collection] = request['filter'];
+        return { points: [] };
+      });
+
+      await fallbackSearch(
+        client,
+        makeOptions(narrowing),
+        [PROJECTS_COLLECTION, LIBRARIES_COLLECTION],
+        { currentProjectId: 'p', basePoints: ['b1'] }
+      );
+
+      const ranked = { ...narrowing, projectId: 'p' };
+      expect(filters).toEqual({
+        [PROJECTS_COLLECTION]: buildFilter({
+          ...ranked,
+          collection: PROJECTS_COLLECTION,
+          basePoints: ['b1'],
+        }),
+        [LIBRARIES_COLLECTION]: buildFilter({
+          ...ranked,
+          collection: LIBRARIES_COLLECTION,
+          basePoints: undefined,
+        }),
+      });
+    }
+  );
+
+  it('leaves out what a ranked search would leave out', async () => {
+    const client = makeMockClient(async () => ({
+      points: ['docs/c.md', 'src/gen/b.ts', 'src/changed.ts', 'src/a.ts'].map((path) => ({
+        id: path,
+        payload: { content: 'the needle', relative_path: path, branch: ['main'] },
+      })),
+    }));
+    // The trunk's copy of a file that the branch has its own version of.
+    const fallbackGuard = new FallbackGuard('feature', 'main', undefined, {
+      trackedOnBranch: () => new Set(['src/changed.ts']),
+      changedBetweenTips: () => Promise.resolve(null),
+    });
+
+    const response = await fallbackSearch(
+      client,
+      makeOptions({
+        // One hit, which must not be spent on something that is left out.
+        limit: 1,
+        pathGlob: 'src/**',
+        pathExclude: 'src/gen/**',
+        branch: 'feature',
+        fallbackBranch: 'main',
+        fallbackGuard,
+      }),
+      [PROJECTS_COLLECTION],
+      { currentProjectId: 'p', basePoints: undefined }
+    );
+
+    expect(response.results.map(({ id }) => id)).toEqual(['src/a.ts']);
   });
 
   it('still substring-filters within the tenant-scoped page', async () => {

@@ -77,10 +77,14 @@ describe('searchExact — F-004 project-scope refuses unresolved tenant', () => 
   });
 
   it.each([
-    ['the text index', undefined],
-    ['a scrolled collection', 'scratchpad'],
-  ])('records a failure of %s as an error, not as an empty result', async (_label, collection) => {
-    const down = vi.fn().mockRejectedValue(new Error('unavailable'));
+    ['the text index', undefined, 'fetch failed'],
+    ['a scrolled collection', 'scratchpad', 'Qdrant is unreachable (connect ECONNREFUSED)'],
+  ])('records a failure of %s as an error, not as an empty result', async (_, collection, why) => {
+    const down = vi
+      .fn()
+      .mockRejectedValue(
+        new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+      );
     const state = makeStateManager();
 
     const response = await searchExact(
@@ -92,7 +96,7 @@ describe('searchExact — F-004 project-scope refuses unresolved tenant', () => 
       'event-1'
     );
 
-    expect(response.status_reason).toContain('unavailable');
+    expect(response.status_reason).toBe(`Exact search failed: ${why}`);
     expect(state.updateSearchEvent).toHaveBeenCalledWith(
       'event-1',
       expect.objectContaining({ resultCount: 0, outcome: 'error' })

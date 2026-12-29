@@ -3,6 +3,7 @@
  */
 
 import type { QdrantClient } from '@qdrant/js-client-rest';
+import { describeQdrantError } from '../clients/qdrant-error.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { ProjectDetector } from '../utils/project-detector.js';
 import type { RuleOptions, RuleResponse, Rule, RuleScope } from './rules-types.js';
@@ -343,7 +344,7 @@ export async function listRules(
       success: false,
       action: 'list',
       rules: [],
-      message: `Failed to list rules: ${error instanceof Error ? error.message : 'unknown error'}`,
+      message: `Failed to list rules: ${describeQdrantError(error)}`,
     };
   }
 }

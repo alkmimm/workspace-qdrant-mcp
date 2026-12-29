@@ -234,6 +234,9 @@ export async function runSearchEval(
     ...(summary !== undefined ? { summary } : {}),
   });
 
+  const { grade, reasons } = report.summary.semanticVerdict;
+  if (grade === 'unknown') return { success: false, error: reasons.join('; ') };
+
   // Per-category hit rates (semantic + hybrid) keyed by query-id prefix.
   const byCategory: Record<
     string,
@@ -263,10 +266,7 @@ export async function runSearchEval(
     queryCount: report.summary.queryCount,
     applied: { rerank: appliedRerank, rerankWeight: appliedRerankWeight },
     ...(tenant.tenantId ? { projectId: tenant.tenantId } : {}),
-    verdict: {
-      grade: report.summary.semanticVerdict.grade,
-      reasons: report.summary.semanticVerdict.reasons,
-    },
+    verdict: { grade, reasons },
     modes: {
       semantic: shapeModeSummary(report.summary.modes.semantic),
       hybrid: shapeModeSummary(report.summary.modes.hybrid),

@@ -73,6 +73,12 @@ export async function fetchRules(
       ['global', globalResponse],
       [`project ${projectId ?? ''}`, projectResponse],
     ] as const) {
+      if (response && !response.success) {
+        console.warn(
+          `[Agent] WARNING: the ${label} rules will not be in the system prompt. ` +
+            `${response.message ?? 'They could not be read.'}`
+        );
+      }
       if (!response?.success || !response.rules) continue;
       rules.push(...response.rules);
       console.log(`[Agent] Fetched ${response.rules.length} ${label} rule(s)`);

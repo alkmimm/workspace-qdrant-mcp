@@ -4,6 +4,7 @@
 
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import type { DaemonClient } from '../clients/daemon-client.js';
+import { describeQdrantError } from '../clients/qdrant-error.js';
 import type { TextSearchResponse } from '../clients/grpc-types.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { SearchDbReader } from '../clients/search-db-reader.js';
@@ -446,7 +447,7 @@ async function exactSearchInCollection(
       scope,
       collections_searched: [],
       status: 'uncertain',
-      status_reason: `Exact search failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      status_reason: `Exact search failed: ${describeQdrantError(error)}`,
     };
   }
   // Hard per-call exclude (`pathExclude`) — parity with the projects path. Rare

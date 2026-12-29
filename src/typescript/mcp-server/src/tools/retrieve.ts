@@ -24,6 +24,7 @@
 import { randomUUID } from 'node:crypto';
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import { getQdrantClient } from '../clients/qdrant-client-factory.js';
+import { describeQdrantError } from '../clients/qdrant-error.js';
 import type { DaemonClient } from '../clients/daemon-client.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { ProjectDetector } from '../utils/project-detector.js';
@@ -712,7 +713,7 @@ export class RetrieveTool {
       };
     } catch (error) {
       return failureResponse(
-        `Failed to retrieve document: ${error instanceof Error ? error.message : 'unknown error'}`,
+        `Failed to retrieve document: ${describeQdrantError(error)}`,
         'Check Qdrant connectivity and confirm the collection name. If this started from `search` or `list`, make sure you passed the result `id` field.'
       );
     }
@@ -863,7 +864,7 @@ export class RetrieveTool {
         };
       }
       return failureResponse(
-        `Failed to retrieve documents: ${errorMessage}`,
+        `Failed to retrieve documents: ${describeQdrantError(error)}`,
         'Check Qdrant connectivity and confirm the collection name.'
       );
     }

@@ -3,6 +3,7 @@
  * fallback search, and collection existence check.
  */
 import type { QdrantClient } from '@qdrant/js-client-rest';
+import { describeQdrantError, isCollectionMissing } from '../clients/qdrant-error.js';
 import { queryPoints } from '../clients/qdrant-query.js';
 import {
   DENSE_VECTOR_NAME,
@@ -19,7 +20,9 @@ import {
   type SearchResponse,
   type FilterParams,
 } from './search-types.js';
+import { describeFailures, readCollections, type SearchFailure } from './search-failure.js';
 import { buildFilter } from './search-filters.js';
+import { keepResultsInScope } from './search-path-filters.js';
 import { FIELD_CONTENT, FIELD_TITLE, FIELD_PARENT_UNIT_ID } from '../common/native-bridge.js';
 
 /** Env var: `1` makes every vector search EXACT (brute-force) instead of ANN. */
@@ -66,79 +69,105 @@ function hitToResult(
 /** Run the dense (semantic) search leg. */
 async function searchDense(
   qdrantClient: QdrantClient,
-  params: SearchCollectionParams
+  params: SearchCollectionParams,
+  vector: number[]
 ): Promise<SearchResult[]> {
-  if (!(params.mode === 'hybrid' || params.mode === 'semantic') || !params.denseEmbedding)
-    return [];
-  try {
-    const req: {
-      vector: { name: string; vector: number[] };
-      limit: number;
-      score_threshold: number;
-      with_payload: boolean;
-      filter?: Record<string, unknown>;
-      params?: { exact: boolean };
-    } = {
-      vector: { name: DENSE_VECTOR_NAME, vector: params.denseEmbedding },
-      limit: params.limit,
-      score_threshold: params.scoreThreshold,
-      with_payload: true,
-    };
-    if (params.filter) req.filter = params.filter;
-    const searchParams = qdrantSearchParams();
-    if (searchParams) req.params = searchParams;
-    const hits = await queryPoints(qdrantClient, params.collection, req);
-    return hits.map((h) => hitToResult(h, params.collection, 'semantic'));
-  } catch {
-    return [];
-  }
+  const req: {
+    vector: { name: string; vector: number[] };
+    limit: number;
+    score_threshold: number;
+    with_payload: boolean;
+    filter?: Record<string, unknown>;
+    params?: { exact: boolean };
+  } = {
+    vector: { name: DENSE_VECTOR_NAME, vector },
+    limit: params.limit,
+    score_threshold: params.scoreThreshold,
+    with_payload: true,
+  };
+  if (params.filter) req.filter = params.filter;
+  const searchParams = qdrantSearchParams();
+  if (searchParams) req.params = searchParams;
+  const hits = await queryPoints(qdrantClient, params.collection, req);
+  return hits.map((h) => hitToResult(h, params.collection, 'semantic'));
 }
 
 /** Run the sparse (keyword) search leg. */
 async function searchSparse(
   qdrantClient: QdrantClient,
-  params: SearchCollectionParams
+  params: SearchCollectionParams,
+  sparseVector: Record<number, number>
 ): Promise<SearchResult[]> {
-  if (!(params.mode === 'hybrid' || params.mode === 'keyword') || !params.sparseVector) return [];
-  try {
-    const indices = Object.keys(params.sparseVector).map(Number);
-    const values = Object.values(params.sparseVector);
-    if (indices.length === 0) return [];
-    const req: {
-      vector: { name: string; vector: { indices: number[]; values: number[] } };
-      limit: number;
-      score_threshold: number;
-      with_payload: boolean;
-      filter?: Record<string, unknown>;
-      params?: { exact: boolean };
-    } = {
-      vector: { name: SPARSE_VECTOR_NAME, vector: { indices, values } },
-      limit: params.limit,
-      score_threshold: params.scoreThreshold * 0.5,
-      with_payload: true,
-    };
-    if (params.filter) req.filter = params.filter;
-    const searchParams = qdrantSearchParams();
-    if (searchParams) req.params = searchParams;
-    const hits = await queryPoints(qdrantClient, params.collection, req);
-    return hits.map((h) => hitToResult(h, params.collection, 'keyword'));
-  } catch {
-    return [];
-  }
+  const indices = Object.keys(sparseVector).map(Number);
+  const values = Object.values(sparseVector);
+  const req: {
+    vector: { name: string; vector: { indices: number[]; values: number[] } };
+    limit: number;
+    score_threshold: number;
+    with_payload: boolean;
+    filter?: Record<string, unknown>;
+    params?: { exact: boolean };
+  } = {
+    vector: { name: SPARSE_VECTOR_NAME, vector: { indices, values } },
+    limit: params.limit,
+    score_threshold: params.scoreThreshold * 0.5,
+    with_payload: true,
+  };
+  if (params.filter) req.filter = params.filter;
+  const searchParams = qdrantSearchParams();
+  if (searchParams) req.params = searchParams;
+  const hits = await queryPoints(qdrantClient, params.collection, req);
+  return hits.map((h) => hitToResult(h, params.collection, 'keyword'));
+}
+
+/** What one collection returned, and what of it could not be read. */
+export interface CollectionRead {
+  results: SearchResult[];
+  failures: SearchFailure[];
+}
+
+/** One of the requests that read a collection: its hits, or `undefined` if it had nothing to ask. */
+interface Leg {
+  part: NonNullable<SearchFailure['part']>;
+  run: Promise<SearchResult[] | undefined>;
 }
 
 /**
- * Search a single collection with dense and/or sparse vectors.
+ * Wait for the legs of one collection, which run side by side.
+ *
+ * Never throws: the legs that answered keep their hits, and `failures` names the ones
+ * that did not (or the collection itself, when none answered).
  */
-export async function searchCollection(
+async function readLegs(collection: string, legs: Leg[]): Promise<CollectionRead> {
+  const settled = await Promise.allSettled(legs.map(({ run }) => run));
+  const answers = settled.flatMap((leg) =>
+    leg.status === 'fulfilled' && leg.value ? [leg.value] : []
+  );
+  const failures = settled.flatMap((leg, index): SearchFailure[] => {
+    if (leg.status === 'fulfilled') return [];
+    const failure = { collection, cause: describeQdrantError(leg.reason) };
+    return [answers.length > 0 ? { ...failure, part: legs[index]!.part } : failure];
+  });
+  return { results: answers.flat(), failures };
+}
+
+/** Search a single collection with dense and/or sparse vectors, next to a symbol lookup. */
+export function searchCollection(
   qdrantClient: QdrantClient,
-  params: SearchCollectionParams
-): Promise<SearchResult[]> {
-  const [dense, sparse] = await Promise.all([
-    searchDense(qdrantClient, params),
-    searchSparse(qdrantClient, params),
-  ]);
-  return [...dense, ...sparse];
+  params: SearchCollectionParams,
+  symbols?: Leg['run']
+): Promise<CollectionRead> {
+  const { collection, mode, denseEmbedding, sparseVector } = params;
+  const legs: Leg[] = [];
+  if (mode !== 'keyword' && denseEmbedding) {
+    legs.push({ part: 'semantic', run: searchDense(qdrantClient, params, denseEmbedding) });
+  }
+  // No known word in the query: nothing to ask Qdrant, so not a leg that answered.
+  if (mode !== 'semantic' && sparseVector && Object.keys(sparseVector).length > 0) {
+    legs.push({ part: 'keyword', run: searchSparse(qdrantClient, params, sparseVector) });
+  }
+  if (symbols) legs.push({ part: 'symbol lookup', run: symbols });
+  return readLegs(collection, legs);
 }
 
 /**
@@ -156,6 +185,30 @@ export function resultFileKey(result: SearchResult): string {
     (result.metadata['file_path'] as string | undefined) ??
     result.id
   );
+}
+
+/** Collapse multiple chunks of the same file into a single hit, keeping the
+ * highest-scored chunk. Input MUST already be sorted by score descending so
+ * the first occurrence per file is the best one.
+ *
+ * Without this, a large or repetitive file contributes several chunk-level
+ * hits that each consume a top-k slot — e.g. one query returned the same
+ * `watchdog.rs` four times in the top 6, crowding out other relevant files
+ * and tanking recall. Dense and sparse hits from the same file also collide.
+ * Identity comes from {@link resultFileKey}: the per-file `document_id`
+ * (shared by every chunk of a file, stable across branches) with path/id
+ * fallbacks for collections that don't carry it. Exact/FTS5 search has its
+ * own line-level path and never reaches this function. */
+export function dedupeByFile(results: SearchResult[]): SearchResult[] {
+  const seen = new Set<string>();
+  const deduped: SearchResult[] = [];
+  for (const result of results) {
+    const key = resultFileKey(result);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(result);
+  }
+  return deduped;
 }
 
 /** Down-weight applied to sparse-leg chunks that the dense leg did NOT also
@@ -367,25 +420,15 @@ export interface FallbackTenantContext {
   basePoints: string[] | undefined;
 }
 
-/**
- * Build the per-collection scroll filter for the fallback path. Returns
- * `null` when scope = `'project'` but the tenant could not be resolved —
- * the caller MUST refuse to scroll in that case rather than broaden to
- * every tenant in the collection (F-001).
- */
+/** The scroll filter of the fallback for one collection; `null` when nothing narrows it. */
 function buildFallbackFilter(
   collection: string,
   options: SearchOptions,
   context: FallbackTenantContext
 ): Record<string, unknown> | null {
-  const scope = options.scope ?? 'project';
-  // F-001: project-scope fallback REQUIRES a resolved tenant. Without
-  // one, refuse to scroll — broad scroll + local substring match would
-  // leak documents from foreign tenants.
-  if (scope === 'project' && !context.currentProjectId) return null;
   const filterParams: FilterParams = {
     collection,
-    scope,
+    scope: options.scope ?? 'project',
     projectId: context.currentProjectId,
     branch: options.branch,
     fallbackBranch: options.fallbackBranch,
@@ -396,65 +439,84 @@ function buildFallbackFilter(
     pathGlob: options.pathGlob,
     component: options.component,
     basePoints: collection === PROJECTS_COLLECTION ? context.basePoints : undefined,
+    excludeTests: options.excludeTests,
   };
   return buildFilter(filterParams);
 }
 
+/** The chunks that hold the whole query, among the first ones of the collection. */
+async function searchText(
+  qdrantClient: QdrantClient,
+  collection: string,
+  scannedChunks: number,
+  options: SearchOptions,
+  context: FallbackTenantContext
+): Promise<SearchResult[]> {
+  const filter = buildFallbackFilter(collection, options, context);
+  const { points } = await qdrantClient.scroll(collection, {
+    limit: scannedChunks,
+    with_payload: true,
+    ...(filter ? { filter } : {}),
+  });
+  // A coarse keyword match within the page, which the filter keeps to the tenant in
+  // project scope; `global` and `all` ask for every tenant.
+  return matchScrollPoints(points, collection, options.query.toLowerCase());
+}
+
 /**
- * Fallback search when daemon is unavailable.
+ * Fallback search when the query has no vector to search with; `cause` says why.
  *
- * Closes F-001: scrolls Qdrant with a tenant/project/library filter built
- * from the same `buildFilter` helper as the primary search path. If the
- * filter cannot be assembled (project-scope with unresolved project), no
- * scroll is performed and the caller receives a degraded, empty result
- * with a `status_reason` explaining why. Local substring matching on raw
- * scroll output has been removed — when filtering is in place the scroll
- * itself is the matcher; when it isn't, we refuse to read.
+ * Closes F-001: scrolls Qdrant with the filter that `buildFilter` makes for
+ * the primary search path, if anything narrows it. A project-scoped search
+ * whose project was not resolved scrolls nothing, and its `status_reason`
+ * says so.
+ *
+ * Always `uncertain`: it looks for the whole query, word for word, in the first
+ * chunks Qdrant returns, so finding nothing says next to nothing. The symbols that
+ * the query names come first: `lookUpSymbols` finds them without a vector.
  */
 export async function fallbackSearch(
   qdrantClient: QdrantClient,
   options: SearchOptions,
   collections: string[],
-  context: FallbackTenantContext
+  context: FallbackTenantContext,
+  cause = 'Daemon unavailable',
+  lookUpSymbols: (collection: string) => Leg['run'] = () => Promise.resolve(undefined)
 ): Promise<SearchResponse> {
-  const results: SearchResult[] = [];
-  const queryLower = options.query.toLowerCase();
-  const refusedCollections: string[] = [];
-  let attemptedCollections = 0;
+  const scope = options.scope ?? 'project';
   const limit = options.limit ?? DEFAULT_LIMIT;
   // Honour the caller's page offset (parity with retrieve/grep): over-fetch
   // deep enough to cover the window, then slice it out locally.
   const rawOffset = options.offset ?? 0;
   const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+  const scannedChunks = (offset + limit) * 3;
 
-  for (const collection of collections) {
-    const filter = buildFallbackFilter(collection, options, context);
-    if (!filter) {
-      // F-001: project-scope fallback with unresolved tenant — never scroll.
-      refusedCollections.push(collection);
-      continue;
-    }
-    attemptedCollections += 1;
-    try {
-      const scrollResult = await qdrantClient.scroll(collection, {
-        limit: (offset + limit) * 3,
-        with_payload: true,
-        filter,
-      });
-      // Substring-match within the tenant-scoped page only (the filter
-      // already enforces isolation; this is a coarse keyword filter).
-      results.push(...matchScrollPoints(scrollResult.points, collection, queryLower));
-    } catch {
-      // Collection may not exist
-    }
-  }
+  // F-001: project-scope fallback with unresolved tenant — never scroll. A broad
+  // scroll + local substring match would leak documents from foreign tenants.
+  const refused = scope === 'project' && !context.currentProjectId;
+  const reads = await Promise.all(
+    (refused ? [] : collections).map((collection) =>
+      readLegs(collection, [
+        { part: 'symbol lookup', run: lookUpSymbols(collection) },
+        {
+          part: 'text',
+          run: searchText(qdrantClient, collection, scannedChunks, options, context),
+        },
+      ])
+    )
+  );
+  const inScope = await keepResultsInScope(
+    reads.flatMap((read) => read.results),
+    options
+  );
+  const results = dedupeByFile(inScope);
+  const failures = reads.flatMap((read) => read.failures);
 
   const limitedResults = results.slice(offset, offset + limit);
-  const scope = options.scope ?? 'project';
-  const isDegraded = attemptedCollections === 0 && refusedCollections.length > 0;
-  const statusReason = isDegraded
-    ? `Daemon unavailable and project scope unresolved - cannot run cross-tenant fallback. Refused collections: ${refusedCollections.join(', ')}`
-    : 'Daemon unavailable - using fallback text search';
+  let statusReason = refused
+    ? `${cause} and project scope unresolved - cannot run cross-tenant fallback. Refused collections: ${collections.join(', ')}`
+    : `${cause} - using fallback text search (the whole query, literally, in the first ${scannedChunks} chunks of each collection)`;
+  if (failures.length > 0) statusReason += `. ${describeFailures(failures)}`;
   // No indexing block here: fallback runs precisely when the daemon
   // is unreachable. The cached probe in search-helpers will return any
   // recent value transparently on the normal path; we don't fire a fresh
@@ -465,13 +527,13 @@ export async function fallbackSearch(
     query: options.query,
     mode: options.mode ?? 'semantic',
     scope,
-    collections_searched: collections,
+    collections_searched: refused ? [] : readCollections(collections, failures),
     status: 'uncertain',
     status_reason: statusReason,
   };
 }
 
-/** Check if a collection exists. */
+/** Check if a collection exists. Throws when Qdrant cannot say: no answer is not a "no". */
 export async function collectionExists(
   qdrantClient: QdrantClient,
   collectionName: string
@@ -479,7 +541,8 @@ export async function collectionExists(
   try {
     await qdrantClient.getCollection(collectionName);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isCollectionMissing(error)) return false;
+    throw new Error(`Could not check collection ${collectionName}: ${describeQdrantError(error)}`);
   }
 }
