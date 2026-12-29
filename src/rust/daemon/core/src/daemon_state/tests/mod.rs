@@ -8,6 +8,7 @@ mod activation_tests;
 mod lifecycle_tests;
 mod operational_state_tests;
 mod registration_tests;
+mod reregistration_tests;
 mod submodule_tests;
 mod watch_folder_tests;
 mod worktree_tests;

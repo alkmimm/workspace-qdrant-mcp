@@ -5,11 +5,13 @@
 //! - `query_tests`: project status queries, listing, and heartbeat
 //! - `lifecycle_tests`: deferred shutdown, queue depth, and background monitor
 //! - `path_validation_tests`: negative tests for path validation at handler entry
+//! - `worktree_reregistration_tests`: registering the same linked worktree again
 
 mod lifecycle_tests;
 mod path_validation_tests;
 mod query_tests;
 mod registration_tests;
+mod worktree_reregistration_tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;

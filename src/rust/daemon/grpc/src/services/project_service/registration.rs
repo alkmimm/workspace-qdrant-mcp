@@ -195,13 +195,13 @@ impl ProjectServiceImpl {
                     watch_path: None,
                 })
             }
-            RegistrationAction::ExistingActivated => {
-                self.activate_project_side_effects(&project_id, effective_path_str)
+            RegistrationAction::ExistingActivated { tenant_id } => {
+                self.activate_project_side_effects(&tenant_id, effective_path_str)
                     .await;
-                self.signal_watch_refresh(&project_id);
+                self.signal_watch_refresh(&tenant_id);
                 Ok(RegisterProjectResponse {
                     created: false,
-                    project_id,
+                    project_id: tenant_id,
                     priority: effective_priority.to_string(),
                     is_active: true,
                     newly_registered: false,
@@ -209,9 +209,9 @@ impl ProjectServiceImpl {
                     watch_path: watch_meta.watch_path,
                 })
             }
-            RegistrationAction::ExistingNoop => Ok(RegisterProjectResponse {
+            RegistrationAction::ExistingNoop { tenant_id } => Ok(RegisterProjectResponse {
                 created: false,
-                project_id,
+                project_id: tenant_id,
                 priority: effective_priority.to_string(),
                 is_active: false,
                 newly_registered: false,

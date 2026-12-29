@@ -785,7 +785,9 @@ strikes (~10-15 minutes at the 5-minute refresh interval) the daemon sets
 `enabled = 0` on the row and logs the reason at ERROR level. A path that
 reappears before the threshold clears the strike count and the watcher starts
 normally. This covers worktrees deleted after registration and projects
-removed or moved outside the daemon's view.
+removed or moved outside the daemon's view. A worktree created again at the same
+path is turned back on (`enabled = 1`, `is_archived = 0`) by its next
+`RegisterProject`; any other folder needs an explicit command.
 
 ### Ingestion Pipeline
 

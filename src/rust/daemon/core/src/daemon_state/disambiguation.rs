@@ -161,8 +161,8 @@ impl DaemonStateManager {
             }
         }
 
-        // Store the new project
-        self.store_watch_folder(&record).await?;
+        // Store the new project. A path registered before keeps its watch_id.
+        record.watch_id = self.store_watch_folder(&record).await?;
 
         Ok((record, aliases))
     }

@@ -793,6 +793,7 @@ Multi-tenant project lifecycle and session management.
 - MCP servers first call `RegisterProject` with `register_if_new=false`; if the current path is unknown, they fall back to `register_if_new=true` so new projects and worktrees are registered automatically
 - CLI `wqm project add` calls `RegisterProject` with `register_if_new=true` to create new entries
 - For existing high-priority projects, synchronous activation (direct gRPC) is preserved for MCP server flow
+- A linked worktree of a registered project gets its own `watch_folders` row under the main project's `tenant_id`, written directly by the handler. Registering it again is safe and expected (session start, git hook, unacknowledged heartbeat): the row keeps its `watch_id`, `created_at` and child rows, its activity is refreshed, it goes back to `enabled = 1` / `is_archived = 0`, and the answer has `created=false`
 
 **Deletion Policy:**
 - `DeleteProject` enqueues `(Tenant, Delete)` and returns `status="queued"`

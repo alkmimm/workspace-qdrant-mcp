@@ -17,10 +17,10 @@ use super::ProjectServiceImpl;
 
 /// Result of determining what action to take for a registration request
 pub(super) enum RegistrationAction {
-    /// Project exists, session registered (high priority)
-    ExistingActivated,
+    /// Project exists, session registered under `tenant_id` (high priority)
+    ExistingActivated { tenant_id: String },
     /// Project exists, no activation change (normal priority)
-    ExistingNoop,
+    ExistingNoop { tenant_id: String },
     /// Project not found, caller did not request auto-registration
     NotFoundSkipped,
     /// New project enqueued for creation
@@ -90,15 +90,31 @@ impl ProjectServiceImpl {
         // the worktree path is never tracked separately, even though its files
         // live at a different location on disk.
         //
-        // `try_worktree_auto_register` itself checks whether the main repo is
-        // already registered (it requires a parent watch_folder), and whether
-        // the worktree path is already in watch_folders — so calling it on the
-        // "project exists" branch is safe and idempotent.
-        let wt_result = self
+        // The same worktree registers again on every session start, git hook and
+        // unacknowledged heartbeat. A path already in watch_folders keeps its row
+        // and is handled as an existing project; only a new one gets a row, and
+        // only if the main repo is registered.
+        match self
             .try_worktree_auto_register(effective_path, is_high_priority)
-            .await?;
-        if let WorktreeResult::Registered { .. } = &wt_result {
-            return Ok(RegistrationAction::WorktreeAutoRegistered { result: wt_result });
+            .await?
+        {
+            result @ WorktreeResult::Registered { .. } => {
+                return Ok(RegistrationAction::WorktreeAutoRegistered { result });
+            }
+            WorktreeResult::AlreadyRegistered { tenant_id: stored } => {
+                // Without a git remote the id comes from the path, so a request
+                // made from the worktree carries an id that was never registered.
+                // The stored row has the id it shares with the main repo.
+                let tenant_id: &str = if project_already_exists {
+                    project_id
+                } else {
+                    &stored
+                };
+                return self
+                    .activate_existing_project(tenant_id, req, is_high_priority)
+                    .await;
+            }
+            WorktreeResult::NotApplicable => {}
         }
 
         if project_already_exists {
@@ -129,29 +145,43 @@ impl ProjectServiceImpl {
                     .await;
             }
 
-            if is_high_priority {
-                // Track this session's liveness (migration v42). `is_active` is
-                // the live-session count, so re-registering the same session_id
-                // (e.g. the MCP self-repo on every restart) is a no-op, not a leak.
-                match self
-                    .priority_manager
-                    .register_session(project_id, req.session_id.as_deref().unwrap_or(""))
-                    .await
-                {
-                    Ok(_) => Ok(RegistrationAction::ExistingActivated),
-                    Err(e) => {
-                        error!("Failed to register session: {e}");
-                        Err(Status::internal(format!("Failed to register session: {e}")))
-                    }
-                }
-            } else {
-                Ok(RegistrationAction::ExistingNoop)
-            }
+            self.activate_existing_project(project_id, req, is_high_priority)
+                .await
         } else if req.register_if_new {
             self.enqueue_new_project(project_id, req, is_high_priority)
                 .await
         } else {
             Ok(RegistrationAction::NotFoundSkipped)
+        }
+    }
+
+    /// Attach the request's session to a project that is already registered.
+    ///
+    /// Only a high-priority request activates the project.
+    async fn activate_existing_project(
+        &self,
+        tenant_id: &str,
+        req: &RegisterProjectRequest,
+        is_high_priority: bool,
+    ) -> Result<RegistrationAction, Status> {
+        let tenant_id = tenant_id.to_string();
+        if !is_high_priority {
+            return Ok(RegistrationAction::ExistingNoop { tenant_id });
+        }
+
+        // Track this session's liveness (migration v42). `is_active` is
+        // the live-session count, so re-registering the same session_id
+        // (e.g. the MCP self-repo on every restart) is a no-op, not a leak.
+        match self
+            .priority_manager
+            .register_session(&tenant_id, req.session_id.as_deref().unwrap_or(""))
+            .await
+        {
+            Ok(_) => Ok(RegistrationAction::ExistingActivated { tenant_id }),
+            Err(e) => {
+                error!("Failed to register session: {e}");
+                Err(Status::internal(format!("Failed to register session: {e}")))
+            }
         }
     }
 }

@@ -327,10 +327,15 @@ All seven are now resolved.
   registered when its main repo was already known reactivated the main
   watch_folder without creating a worktree-specific row.
 - **Fix**: `determine_registration_action` now calls `try_worktree_auto_register`
-  unconditionally before classifying the request. The function itself is
-  idempotent — checks both that the main repo is registered and that the
-  worktree path is not already in `watch_folders` — so calling it on the
-  existing-project branch is safe.
+  unconditionally before classifying the request.
+- **Correction (2026-12-29)**: this section used to say the function was
+  idempotent because it checked whether the worktree path was already in
+  `watch_folders`. It did not. Every repeat wrote a new `watch_id` with
+  `INSERT OR REPLACE`: with rows in `project_components` or `tracked_files` it
+  failed (`FOREIGN KEY constraint failed`) and the session never activated the
+  project; without them the row was silently replaced. The path is now looked up
+  first and a known worktree keeps its row (see
+  [08-api-reference.md](08-api-reference.md), "Registration Policy").
 
 ### 7.6 MCP TS — branch/worktree never re-detected after session start
 
