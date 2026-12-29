@@ -5,14 +5,10 @@
 use anyhow::{Context, Result};
 use tabled::Tabled;
 
+use crate::commands::qdrant_helpers::{build_qdrant_http_client, qdrant_base_url, search_dense};
 use crate::grpc::ensure_daemon_available;
 use crate::grpc::proto::EmbedTextRequest;
 use crate::output::{self, ColumnHints};
-
-fn qdrant_url() -> String {
-    std::env::var("QDRANT_URL")
-        .unwrap_or_else(|_| wqm_common::constants::DEFAULT_QDRANT_URL.to_string())
-}
 
 /// Library search result row
 #[derive(Tabled)]
@@ -51,22 +47,6 @@ fn build_search_row(payload: &serde_json::Value) -> LibrarySearchRow {
     }
 }
 
-/// Build a reqwest client with optional Qdrant API key.
-fn build_qdrant_client() -> Result<reqwest::Client> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Ok(key) = std::env::var("QDRANT_API_KEY") {
-        headers.insert(
-            "api-key",
-            reqwest::header::HeaderValue::from_str(&key).context("Invalid QDRANT_API_KEY")?,
-        );
-    }
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("Failed to build HTTP client")
-}
-
 /// Semantic search over libraries collection.
 pub async fn search_library(query: &str, library: Option<String>, limit: usize) -> Result<()> {
     let mut daemon = ensure_daemon_available().await?;
@@ -88,48 +68,24 @@ pub async fn search_library(query: &str, library: Option<String>, limit: usize) 
         );
     }
 
-    let client = build_qdrant_client()?;
-    let collection = wqm_common::constants::COLLECTION_LIBRARIES;
-    let url = format!("{}/collections/{}/points/search", qdrant_url(), collection);
-
-    let mut body = serde_json::json!({
-        "vector": embed_response.embedding,
-        "limit": limit,
-        "with_payload": true,
+    let filter = library.as_ref().map(|library_name| {
+        serde_json::json!({
+            "must": [{ "key": "library_name", "match": { "value": library_name } }]
+        })
     });
-
-    if let Some(ref lib_tag) = library {
-        body["filter"] = serde_json::json!({
-            "must": [{ "key": "library_name", "match": { "value": lib_tag } }]
-        });
-    }
-
-    let response = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .context("Failed to search Qdrant")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if status.as_u16() == 404 {
-            output::info("Libraries collection does not exist yet.");
-            return Ok(());
-        }
-        anyhow::bail!("Qdrant search failed ({}): {}", status, text);
-    }
-
-    let json: serde_json::Value = response
-        .json()
-        .await
-        .context("Failed to parse search response")?;
-
-    let points = json["result"]
-        .as_array()
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
+    let found = search_dense(
+        &build_qdrant_http_client()?,
+        &qdrant_base_url(),
+        wqm_common::constants::COLLECTION_LIBRARIES,
+        &embed_response.embedding,
+        filter,
+        limit,
+    )
+    .await?;
+    let Some(points) = found else {
+        output::info("Libraries collection does not exist yet.");
+        return Ok(());
+    };
 
     if points.is_empty() {
         output::info("No matching library content found.");

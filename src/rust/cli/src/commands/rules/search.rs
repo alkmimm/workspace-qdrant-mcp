@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 
+use crate::commands::qdrant_helpers::search_dense;
 use crate::grpc::ensure_daemon_available;
 use crate::grpc::proto::EmbedTextRequest;
 use crate::output;
@@ -13,48 +14,6 @@ use super::helpers::{
     payload_str, qdrant_url, RuleRow,
 };
 use wqm_common::schema::qdrant::rules as rules_schema;
-
-async fn search_rules_qdrant(
-    embedding: &[f32],
-    scope: &Option<String>,
-    limit: usize,
-) -> Result<serde_json::Value> {
-    let client = build_qdrant_client()?;
-    let collection = wqm_common::constants::COLLECTION_RULES;
-    let url = format!("{}/collections/{}/points/search", qdrant_url(), collection);
-
-    let mut body = serde_json::json!({
-        "vector": embedding,
-        "limit": limit,
-        "with_payload": true,
-    });
-
-    if let Some(ref scope_str) = scope {
-        body["filter"] = build_scope_filter(scope_str);
-    }
-
-    let response = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .context("Failed to search Qdrant")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if status.as_u16() == 404 {
-            output::info("Rules collection does not exist yet. No rules stored.");
-            return Ok(serde_json::json!({"result": []}));
-        }
-        anyhow::bail!("Qdrant search failed ({}): {}", status, text);
-    }
-
-    response
-        .json()
-        .await
-        .context("Failed to parse Qdrant search response")
-}
 
 /// Search rules using semantic similarity via daemon embedding + Qdrant.
 pub async fn search_rules(query: &str, scope: Option<String>, limit: usize) -> Result<()> {
@@ -78,12 +37,19 @@ pub async fn search_rules(query: &str, scope: Option<String>, limit: usize) -> R
         );
     }
 
-    let json = search_rules_qdrant(&embed_response.embedding, &scope, limit).await?;
-
-    let points = json["result"]
-        .as_array()
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
+    let found = search_dense(
+        &build_qdrant_client()?,
+        &qdrant_url(),
+        wqm_common::constants::COLLECTION_RULES,
+        &embed_response.embedding,
+        scope.as_deref().map(build_scope_filter),
+        limit,
+    )
+    .await?;
+    let Some(points) = found else {
+        output::info("Rules collection does not exist yet. No rules stored.");
+        return Ok(());
+    };
 
     if points.is_empty() {
         output::info("No matching rules found.");

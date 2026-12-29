@@ -27,7 +27,7 @@ export const rulesToolDefinition = {
       label: {
         type: 'string',
         description:
-          'Rule label (max 15 chars, format: word-word-word, e.g., "prefer-uv", "use-pytest"). Required for add/update/remove.',
+          'Rule label (max 15 chars, format: word-word-word, e.g., "prefer-uv", "use-pytest"), unique per scope. Required for add/update/remove.',
       },
       scope: {
         type: 'string',

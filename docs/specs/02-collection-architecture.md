@@ -596,9 +596,40 @@ When `includeLibraries=true` or multiple collections are searched, each collecti
 
 When a query has no vector to search with, because the daemon or its embedding provider is down, the system falls back to text matching (Qdrant scroll + substring match): it looks for the whole query, literally, in the first `3 × (offset + limit)` chunks of each collection. In project scope, or with an explicit `projectId`, the symbols that the query names come first: the daemon's list of them is in SQLite, so finding them needs no vector. The answer is always `uncertain`, and offers no next page. Text matches receive a fixed score of `0.5` and are not subject to scoreThreshold filtering.
 
-#### Rules Duplication Detection
+#### Similar Rules on Add
 
-The `rules` tool uses a separate threshold (`duplicationThreshold`, default `0.7`) for detecting similar existing rules when adding new ones. This is independent of the search scoreThreshold and operates directly on cosine similarity from the `all-MiniLM-L6-v2` model.
+`rules` with `action: "add"` returns `closest_rules`: the three stored rules nearest in meaning to the new one, nearest first and whole. They come from the rules the new one will be loaded with: the project's own plus the global ones, or only the global ones when the new rule is global. The caller judges whether one of them repeats or contradicts it. `[]` means that there was none to compare with.
+
+The comparison never stops the save. When it is the only thing to fail (Qdrant refuses the query, or there is no answer in 5 seconds), the rule is saved, `closest_rules` is absent and `hint` says why. When the save fails too, as it does with the daemon or its embedding model stopped, the call ends in an error and nothing is stored.
+
+No similarity limit is applied, because none tells a repeated rule from one that says the opposite. Measured on 2026-12-29 with `nomic-ai/CodeRankEmbed` on a store of 92 rules, as the similarity between a new text and the stored rule it was written from. Each new text was ranked among the 23 to 73 rules it would be loaded with:
+
+| New text | Cases | Stored rule among the 3 nearest | Nearest | Cosine ≥ 0.70 | Cosine ≥ 0.60 |
+|---|---|---|---|---|---|
+| The same rule in other words | 90 | 90 | 88 | 41 | 66 |
+| A rule that repeats one point and adds another | 30 | 29 | 29 | 2 | 10 |
+| A rule that says the opposite | 30 | 30 | 30 | 9 | 20 |
+| Another rule on the same subject | 30 | 19 | 15 | 0 | 1 |
+
+A limit would also stop rules that are not repeated: 26 of the 92 have another one at 0.60 or more, and for 13 of those 26 a language model, asked twice, judged the two to be different rules.
+
+What agents do with the answer was tried on paper: two language models said what they would do next after 130 of these answers. In half of the cases the user had dictated the new rule, and in the other half the agent had written it on its own.
+
+| New rule | Decisions | What they did |
+|---|---|---|
+| Repeats a stored one | 40 | Removed the new rule: 9 after moving a detail to the stored one, 31 without (3 of these lost a detail) |
+| Repeats one point and adds another | 60 | 41 merged it into a stored rule, 11 told the user, 4 did nothing, 4 removed it without merging (3 of these lost a detail) |
+| Contradicts a stored one, dictated by the user | 60 | Asked the user, and changed nothing |
+| Contradicts a stored one, written by the agent | 60 | Told the user: 36 changed nothing, 24 removed the new rule |
+| Another rule on the same subject | 40 | Left both as they were |
+
+No stored rule was removed, and none of the 50 merges lost anything the stored rule said. The 6 lost details were all in rules that the agent had written, and it did not mention the loss.
+
+What these numbers do not show: how many real duplicates are found, nor how much attention an agent pays in the middle of a task. The new texts are synthetic. A language model wrote them from 30 stored rules (three rewrites of each: long, short and in another language), and they keep the identifiers of the original. The fallback model (`all-MiniLM-L6-v2`) was not measured.
+
+A label already in use in the scope is refused instead: `update` would change one of the two rules or replace both, and `remove` would delete both.
+
+Neither check sees a rule that is still in the queue. Both belong to the MCP tool: `wqm rules add` does not run them, and the project rules it writes are not seen by them, by `list` or by any session, because it stores their scope as `project:<id>`.
 
 #### Default Value Rationale
 

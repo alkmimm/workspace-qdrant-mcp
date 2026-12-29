@@ -112,9 +112,14 @@ export interface RuleResponse {
   next_cursor?: string;
   /** Rules dropped by the response byte budget (resume via next_cursor). */
   budget_truncated?: { dropped: number };
-  /** Guidance shown in summary mode. */
+  /** What to do next with this answer. */
   hint?: string;
-  similar_rules?: Array<Rule & { similarity: number }>;
+  /**
+   * On `add`: the stored rules nearest in meaning, nearest first and whole. `[]` = there
+   * was none to compare with; absent = the comparison did not run, and `hint` says why.
+   * On an add refused for its label: the rule that already uses it.
+   */
+  closest_rules?: Rule[];
   message?: string;
   fallback_mode?: 'unified_queue';
   queue_id?: string;
@@ -129,5 +134,4 @@ export interface RuleToolConfig {
   qdrantUrl: string;
   qdrantApiKey?: string;
   qdrantTimeout?: number;
-  duplicationThreshold?: number;
 }

@@ -31,7 +31,7 @@ At session start:
 
 1. MCP server queries `rules` collection
 2. Filters: all global rules + current project's rules
-3. Orders: global rules first (by creation date), then project rules (by creation date)
+3. Orders: global rules first, then project rules; in each group, highest `priority` first, then newest first
 4. Formatted and injected into system context
 
 ### Rule Management
@@ -41,9 +41,9 @@ At session start:
 ```bash
 wqm rules list                      # List all rules (global + all projects)
 wqm rules list --global             # List global rules only
-wqm rules list --project <path>     # List rules for specific project
+wqm rules list --project <id>       # List rules for specific project
 wqm rules add --label "prefer-uv" --content "Use uv instead of pip" --global
-wqm rules add --label "use-pytest" --content "Use pytest for testing" --project .
+wqm rules add --label "use-pytest" --content "Use pytest for testing" --project .  # not read by sessions yet, see Known Issues
 wqm rules remove --label "prefer-uv" --global
 ```
 
@@ -68,44 +68,42 @@ User: "For future reference, always use uv instead of pip"
 
 ## Known Issues & Planned Improvements (rules tool)
 
-Found 2026-05-29 while reviewing/repairing behavioral rules. Tracked for fixing
-(see the spawned "Fix rules update/remove" task).
+Found 2026-05-29 while reviewing/repairing behavioral rules. Fixed since: `update`
+edits the stored rule in place, `remove` deletes every rule with that label in the
+scope, `list` includes the global rules, and `add` refuses a label already in use
+(see [Similar Rules on Add](02-collection-architecture.md#similar-rules-on-add)).
 
-1. **`update` creates a duplicate instead of editing in place.** Calling
-   `rules action=update` on an existing rule (same label+scope) inserts a NEW
-   point with a new id and leaves the original — violating the "label + scope
-   must be unique" invariant above. Fix: make `update` an upsert keyed on
-   (label, scope, project_id), reusing the existing point id.
+**Some stored rules are out of reach.**
 
-2. **`remove` cannot disambiguate two rules sharing (label, scope, project_id).**
-   When duplicates exist with identical keys, `remove` deletes neither
-   (idempotency-keyed; three calls left both copies in place). Fix: `remove`
-   should delete ALL rows matching the filter, and/or accept an explicit rule
-   `id` to target a single point.
+- `add` and `update` may go through the queue when the daemon cannot reach Qdrant, and
+  the queue derives the point id in its own way. A later direct `update` of such a rule
+  stores a second one with the same label and leaves the old text.
+- `remove` does not find a global rule whose `tenant_id` is empty, and answers success.
+- No session reads a project rule stored without `project_id`, and `update` does not find
+  it. The same goes for one written by `wqm rules add --project`, whose scope is
+  `project:<id>` instead of `project`.
+- `wqm rules` takes a path in `--project`, but does not turn it into the project's id.
+- `wqm rules remove` fails for every rule: it sends the label where the daemon wants a UUID.
 
-3. **Default `list` is project-scoped and hides global rules.** `rules action=list`
-   without `scope` returns only the current project's rules — EMPTY for a
-   project with no project-rules, even though that project DOES receive all
-   global rules at injection time (see Context Injection above). This misleads:
-   an agent concludes "no rules" when the global baseline applies. Fix: default
-   `list` should reflect the injection set (global + current project), or clearly
-   signal "use scope=global to see global rules".
+On 2026-12-29, 16 of 92 stored rules had come through the queue: 11 global ones with an
+empty `tenant_id` and 5 project ones without `project_id`.
 
-4. **Rules writes are NOT gated.** `add` / `update` / `remove` mutate persistent,
-   cross-session, cross-project shared state with no confirmation — unlike
-   mutating `workspace_index` actions, which require double opt-in (the
-   `confirm-mut` global rule). An agent can silently rewrite the rules that every
-   future session (and, for global rules, every project) inherits. Improvement:
-   gate rules writes behind explicit user confirmation (same philosophy as
-   `confirm-mut`) — agent proposes, user approves, agent applies.
+**Rules writes are NOT gated.** `add` / `update` / `remove` mutate persistent,
+cross-session, cross-project shared state with no confirmation — unlike
+mutating `workspace_index` actions, which require double opt-in (the
+`confirm-mut` global rule). An agent can silently rewrite the rules that every
+future session (and, for global rules, every project) inherits. Improvement:
+gate rules writes behind explicit user confirmation (same philosophy as
+`confirm-mut`) — agent proposes, user approves, agent applies.
 
 **Related drift observed:** the `rules_mirror` SQLite table and the Qdrant
 `rules` collection can fall out of sync (8 mirror rows vs 17 Qdrant points
 observed 2026-05-29). Any write-path fix must keep both consistent.
 
 **Recovery:** the canonical rule set is versioned at `assets/rules.example.json`
-(global + project arrays). On DB/volume loss, re-apply with `rules action=add`
-on a clean collection (NOT `update` — see issue 1). See
-`docs/runbooks/restore-rules-and-global-ignore.md` for the procedure.
+(global + project arrays). On DB/volume loss, re-apply with `rules action=add`. The
+server seeds some default rules when it starts, so a few labels may be refused as
+already in use: apply those entries with `action=update`. The `_note` in that file
+has the procedure.
 
 ---

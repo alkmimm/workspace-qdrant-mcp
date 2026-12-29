@@ -812,6 +812,13 @@ function resetRuleForm() {
   els.ruleFormMsg.className = 'dim small';
 }
 
+/** After an add: the stored rules nearest in meaning, for a person to check. */
+function closestRulesNotice(saved) {
+  if (!saved.closest_rules?.length) return saved.hint ?? '';
+  const names = saved.closest_rules.map((r) => `${r.label ?? r.id} (${r.scope})`).join(', ');
+  return `Closest to ${saved.label}: ${names}. Check whether one repeats or contradicts it.`;
+}
+
 function onRulesScopeChange() {
   const isProject = currentRuleScope() === 'project';
   els.rulesProjectField.hidden = !isProject;
@@ -844,12 +851,13 @@ els.ruleForm?.addEventListener('submit', async (e) => {
   const editing = !!rulesEditingLabel;
   els.ruleSubmitBtn.disabled = true;
   try {
-    await api('/admin/api/rules', { method: editing ? 'PUT' : 'POST', body });
+    const saved = await api('/admin/api/rules', { method: editing ? 'PUT' : 'POST', body });
     toast(editing ? `Updated rule ${body.label}` : `Added rule ${body.label}`);
     resetRuleForm();
+    els.ruleFormMsg.textContent = closestRulesNotice(saved);
     loadRules();
   } catch (e) {
-    // The add path returns 409 with the duplicate message; show it inline too.
+    // An add refused because the label is in use returns 409; show why inline too.
     els.ruleFormMsg.textContent = e.message;
     els.ruleFormMsg.className = 'error small';
     toast(e.message, 'error');

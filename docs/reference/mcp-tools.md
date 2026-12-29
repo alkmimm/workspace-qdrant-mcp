@@ -241,12 +241,12 @@ Manage persistent behavioral rules. Rules guide how the AI assistant behaves acr
 | `action` | string | Yes | — | Action to perform: `add`, `update`, `remove`, or `list` |
 | `label` | string | Conditional | — | Rule label (max 15 chars, format: `word-word-word`, e.g. `prefer-uv`). Required for `add`, `update`, `remove`. |
 | `content` | string | Conditional | — | Rule content. Required for `add` and `update`. |
-| `scope` | string | No | `global` | Rule scope: `global` or `project` |
+| `scope` | string | No | `project` | Rule scope: `global` or `project` |
 | `projectId` | string | No | — | Project ID for project-scoped rules |
 | `title` | string | No | — | Rule title (max 50 chars) |
 | `tags` | string[] | No | — | Categorization tags (max 5 tags, max 20 chars each) |
 | `priority` | number | No | — | Rule priority (higher number = more important) |
-| `limit` | number | No | `50` | Maximum rules to return for `list` action |
+| `limit` | number | No | `200` | Maximum rules to return for `list` action |
 
 ### Actions
 

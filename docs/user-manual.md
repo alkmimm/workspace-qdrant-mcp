@@ -349,13 +349,14 @@ Rules are persistent preferences that carry across sessions. They're stored in t
 **Via CLI:**
 
 ```bash
-wqm rules add --label "prefer-uv" --content "Always use uv instead of pip for Python package management"
-wqm rules add --label "use-pytest" --content "Use pytest for all Python tests, not unittest" --scope project
+wqm rules add --label "prefer-uv" --content "Always use uv instead of pip for Python package management" --global
 ```
+
+For a project rule use MCP: sessions do not read yet what `wqm rules add --project` writes.
 
 **Via MCP:**
 ```
-rules(action="add", label="prefer-uv", content="Always use uv instead of pip")
+rules(action="add", label="prefer-uv", content="Always use uv instead of pip", scope="global")
 rules(action="add", label="test-style", content="Use pytest with fixtures", scope="project")
 ```
 
@@ -363,8 +364,8 @@ rules(action="add", label="test-style", content="Use pytest with fixtures", scop
 
 | Scope | Behavior |
 |-------|----------|
-| `global` | Applies to all projects (default) |
-| `project` | Applies only to the current project |
+| `global` | Applies to all projects |
+| `project` | Applies only to the current project (default) |
 
 Project-scoped rules require a `projectId` (auto-detected from the current directory in MCP).
 
@@ -372,16 +373,16 @@ Project-scoped rules require a `projectId` (auto-detected from the current direc
 
 ```bash
 wqm rules list                          # List all rules
-wqm rules list --scope project          # Project rules only
+wqm rules list --project <project-id>   # Project rules only
 wqm rules remove --label "prefer-uv"   # Remove a rule
 ```
 
 **Via MCP:**
 ```
-rules(action="list")                           # All rules
-rules(action="list", scope="project")          # Project rules
-rules(action="update", label="prefer-uv", content="Updated content")
-rules(action="remove", label="prefer-uv")
+rules(action="list")                           # Project and global rules
+rules(action="list", scope="global")           # Global rules
+rules(action="update", label="prefer-uv", content="Updated content", scope="global")
+rules(action="remove", label="prefer-uv", scope="global")
 ```
 
 ### Best practices for rules

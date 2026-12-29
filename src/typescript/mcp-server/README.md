@@ -188,6 +188,7 @@ Manage behavioral rules for AI guidance.
 ```json
 {
   "action": "add",
+  "label": "ts-strict",
   "content": "Always use TypeScript strict mode",
   "scope": "global",
   "title": "Strict Mode Rule",
@@ -198,8 +199,8 @@ Manage behavioral rules for AI guidance.
 **Parameters:**
 - `action` (required): `add` | `update` | `remove` | `list`
 - `content`: Rule content (required for add/update)
-- `ruleId`: Rule ID (required for update/remove)
-- `scope`: `global` | `project` (default: `global`)
+- `label`: Rule label, unique per scope (required for add/update/remove)
+- `scope`: `global` | `project` (default: `project`)
 - `projectId`: Project ID for project-scoped rules
 - `title`: Rule title
 - `tags`: Array of categorization tags

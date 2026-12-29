@@ -162,7 +162,9 @@ async fn search_collection(
     );
     output::info("  2. Direct Qdrant with pre-computed vector:".to_string());
     output::info(format!(
-        "     curl -X POST 'http://localhost:6333/collections/{}/points/search'",
+        "     curl -X POST 'http://localhost:6333/collections/{}/points/query' \\\n       \
+         -H 'Content-Type: application/json' \\\n       \
+         -d '{{\"query\": [...], \"using\": \"dense\", \"with_payload\": true}}'",
         name
     ));
 

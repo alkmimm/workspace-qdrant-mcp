@@ -1,12 +1,11 @@
 import type { QdrantClient } from '@qdrant/js-client-rest';
 
-type LegacyVector =
-  | number[]
-  | { indices: number[]; values: number[] }
-  | { name: string; vector: number[] | { indices: number[]; values: number[] } };
-
 export interface LegacySearchRequest {
-  vector: LegacyVector;
+  /**
+   * Always named: every collection holds the named vectors `dense` and `sparse` and no
+   * unnamed one, and Qdrant answers 400 to a query that does not say which it means.
+   */
+  vector: { name: string; vector: number[] | { indices: number[]; values: number[] } };
   limit: number;
   score_threshold?: number;
   with_payload?: boolean;
@@ -35,11 +34,10 @@ export async function queryPoints(
   const compatible = client as QueryCapableClient;
   if (typeof compatible.query === 'function') {
     const { vector, ...rest } = request;
-    const named = typeof vector === 'object' && !Array.isArray(vector) && 'name' in vector && 'vector' in vector;
     const response = await compatible.query(collection, {
       ...rest,
-      query: named ? vector.vector : vector,
-      ...(named ? { using: vector.name } : {}),
+      query: vector.vector,
+      using: vector.name,
     });
     return response.points;
   }

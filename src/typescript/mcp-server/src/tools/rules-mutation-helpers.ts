@@ -122,8 +122,12 @@ export async function resolveProjectScopeId(
   projectDetector: ProjectDetector,
   stateManager: SqliteStateManager
 ): Promise<{ resolvedProjectId: string | undefined; error?: RuleResponse }> {
+  // A global rule belongs to no project. With one, `add` would store it where `remove` does
+  // not look, and `remove` would delete the project's own rule with the same label.
+  if (scope === TENANT_GLOBAL) return { resolvedProjectId: undefined };
+
   let resolvedProjectId = projectId;
-  if (scope === 'project' && projectId) {
+  if (projectId) {
     const { problem } = checkProjectId(projectId, stateManager);
     if (problem) {
       return {
@@ -132,10 +136,10 @@ export async function resolveProjectScopeId(
       };
     }
   }
-  if (scope === 'project' && !resolvedProjectId) {
+  if (!resolvedProjectId) {
     resolvedProjectId = (await resolveProjectIdentity(projectDetector, undefined)).projectId;
   }
-  if (scope === 'project' && !resolvedProjectId) {
+  if (!resolvedProjectId) {
     // Caller decides which action label to report — the spread on the
     // returned response can override `action` (see updateRule /
     // removeRule). Default to 'add' for backward compat with addRule.
@@ -223,7 +227,10 @@ export async function persistAddRule(
     success: true,
     action: 'add',
     label,
-    message: 'Rule queued for processing',
+    // With Qdrant down, `list` reads the local mirror, where the rule already is.
+    message:
+      'Rule queued for processing. It is not stored yet: before you update or remove it, wait ' +
+      'until action "list" shows it in an answer that does not say "from local mirror".',
     fallback_mode: 'unified_queue',
     queue_id: queueResult.queueId,
   };
@@ -293,6 +300,28 @@ function storedRuleFields(payload: Record<string, unknown>): Omit<StoredRule, 'd
   };
 }
 
+/** The point holding the rule with this label+scope+tenant, or null. Throws on Qdrant errors. */
+export async function findRulePointByLabel(
+  qdrantClient: QdrantClient,
+  label: string,
+  scope: RuleScope,
+  resolvedProjectId: string | undefined
+): Promise<{ id: string | number; payload?: Record<string, unknown> | null } | null> {
+  const must: Record<string, unknown>[] = [
+    { key: 'label', match: { value: label } },
+    { key: 'scope', match: { value: scope } },
+  ];
+  if (scope === 'project' && resolvedProjectId) {
+    must.push({ key: FIELD_PROJECT_ID, match: { value: resolvedProjectId } });
+  }
+  const result = await qdrantClient.scroll(RULES_COLLECTION, {
+    filter: { must },
+    limit: 1,
+    with_payload: true,
+  });
+  return result.points?.[0] ?? null;
+}
+
 /**
  * Resolve a stored rule from its label+scope+tenant.
  *
@@ -314,19 +343,7 @@ export async function findRuleByLabel(
   scope: RuleScope,
   resolvedProjectId: string | undefined
 ): Promise<StoredRule | null> {
-  const must: Record<string, unknown>[] = [
-    { key: 'label', match: { value: label } },
-    { key: 'scope', match: { value: scope } },
-  ];
-  if (scope === 'project' && resolvedProjectId) {
-    must.push({ key: FIELD_PROJECT_ID, match: { value: resolvedProjectId } });
-  }
-  const result = await qdrantClient.scroll(RULES_COLLECTION, {
-    filter: { must },
-    limit: 1,
-    with_payload: true,
-  });
-  const first = result.points?.[0];
+  const first = await findRulePointByLabel(qdrantClient, label, scope, resolvedProjectId);
   if (!first) return null;
   const payload: Record<string, unknown> = first.payload ?? {};
   const docId = payload['document_id'];
