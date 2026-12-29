@@ -169,12 +169,7 @@ export class ListFilesTool {
         basePath,
         format
       );
-      this.finishList(
-        eventId,
-        response,
-        startTime,
-        identity.problem ? 'unknown_project' : 'unresolved_project'
-      );
+      this.finishList(eventId, response, startTime, 'unresolved_project');
       return response;
     }
 
@@ -186,7 +181,7 @@ export class ListFilesTool {
         basePath,
         format
       );
-      this.finishList(eventId, response, startTime, 'unknown_project');
+      this.finishList(eventId, response, startTime, 'unresolved_project');
       return response;
     }
 

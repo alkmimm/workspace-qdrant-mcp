@@ -70,6 +70,33 @@ describe('searchExact — F-004 project-scope refuses unresolved tenant', () => 
     expect(response.status).toBe('uncertain');
     expect(response.status_reason).toContain('project');
     expect(response.status_reason).toMatch(/resolved|scope/i);
+    expect(state.updateSearchEvent).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ resultCount: 0, outcome: 'unresolved_tenant' })
+    );
+  });
+
+  it.each([
+    ['the text index', undefined],
+    ['a scrolled collection', 'scratchpad'],
+  ])('records a failure of %s as an error, not as an empty result', async (_label, collection) => {
+    const down = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const state = makeStateManager();
+
+    const response = await searchExact(
+      { scroll: down } as unknown as Parameters<typeof searchExact>[0],
+      { textSearch: down } as unknown as DaemonClient,
+      state,
+      makeProjectDetector('project-a'),
+      makeOptions(collection ? { collection } : {}),
+      'event-1'
+    );
+
+    expect(response.status_reason).toContain('unavailable');
+    expect(state.updateSearchEvent).toHaveBeenCalledWith(
+      'event-1',
+      expect.objectContaining({ resultCount: 0, outcome: 'error' })
+    );
   });
 
   it('passes tenant_id to daemon when projectId is explicit', async () => {

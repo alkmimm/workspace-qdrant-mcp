@@ -11,12 +11,11 @@
  * helper has unit tests, and this pins that it is actually wired in.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { finalizeResults } from '../../src/tools/search-helpers.js';
 import type { SearchResult, SearchOptions } from '../../src/tools/search-types.js';
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
-import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
 
 function hit(id: string, score: number, relativePath: string, branch: unknown): SearchResult {
   return {
@@ -29,25 +28,18 @@ function hit(id: string, score: number, relativePath: string, branch: unknown): 
 }
 
 async function finalize(allResults: SearchResult[], options: SearchOptions) {
-  return finalizeResults(
-    {} as unknown as QdrantClient,
-    {} as unknown as DaemonClient,
-    { updateSearchEvent: vi.fn() } as unknown as SqliteStateManager,
-    {
-      allResults,
-      mode: 'semantic',
-      limit: 10,
-      options,
-      eventId: 'evt',
-      searchStartMs: Date.now(),
-      query: options.query,
-      scope: 'global', // skips the project-only indexing probe
-      collectionsToSearch: ['projects'],
-      status: 'ok',
-      statusReason: undefined,
-      currentProjectId: undefined,
-    }
-  );
+  return finalizeResults({} as unknown as QdrantClient, {} as unknown as DaemonClient, {
+    allResults,
+    mode: 'semantic',
+    limit: 10,
+    options,
+    query: options.query,
+    scope: 'global', // skips the project-only indexing probe
+    collectionsToSearch: ['projects'],
+    status: 'ok',
+    statusReason: undefined,
+    currentProjectId: undefined,
+  });
 }
 
 describe('vector lane — the caller branch owns any path it carries', () => {

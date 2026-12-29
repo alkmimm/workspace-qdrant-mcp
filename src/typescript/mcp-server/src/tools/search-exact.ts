@@ -433,7 +433,11 @@ async function exactSearchInCollection(
       if (results.length >= limit) break;
     }
   } catch (error) {
-    stateManager.updateSearchEvent(eventId, { resultCount: 0, latencyMs: Date.now() - startTime });
+    stateManager.updateSearchEvent(eventId, {
+      resultCount: 0,
+      latencyMs: Date.now() - startTime,
+      outcome: 'error',
+    });
     return {
       results: [],
       total: 0,
@@ -493,6 +497,7 @@ export async function searchExact(
     stateManager.updateSearchEvent(eventId, {
       resultCount: 0,
       latencyMs: Date.now() - startTime,
+      outcome: 'unresolved_tenant',
     });
     return unresolvedTenantResponse(options, resolution.problem);
   }
@@ -808,7 +813,11 @@ async function executeAndLogSearch(
     await attachIndexingProgress(successResponse, daemonClient, effectiveScope, tenantId);
     return successResponse;
   } catch (error) {
-    stateManager.updateSearchEvent(eventId, { resultCount: 0, latencyMs: Date.now() - startTime });
+    stateManager.updateSearchEvent(eventId, {
+      resultCount: 0,
+      latencyMs: Date.now() - startTime,
+      outcome: 'error',
+    });
     // Don't attach indexing on the error path: the daemon just failed
     // a different RPC, so the cached probe is unlikely to be fresh.
     return {

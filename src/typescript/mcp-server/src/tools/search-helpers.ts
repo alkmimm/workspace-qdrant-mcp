@@ -6,7 +6,7 @@
  *   logSearchEventPre      → pre-execution telemetry
  *   generateEmbeddings     → dense + sparse vector generation
  *   searchAllCollections   → per-collection fan-out
- *   finalizeResults        → RRF fusion, context expansion, telemetry update
+ *   finalizeResults        → RRF fusion, context expansion
  */
 
 import { QdrantClient } from '@qdrant/js-client-rest';
@@ -748,8 +748,6 @@ export interface FinalizeResultsParams {
   mode: SearchMode;
   limit: number;
   options: SearchOptions;
-  eventId: string;
-  searchStartMs: number;
   query: string;
   scope: SearchScope;
   collectionsToSearch: string[];
@@ -764,22 +762,11 @@ export interface FinalizeResultsParams {
   scratchpadHits?: SearchResult[];
 }
 
-/** Record search telemetry and build the final SearchResponse. */
-function recordAndBuildResponse(
-  stateManager: SqliteStateManager,
+/** Build the SearchResponse of one run of the ranked pipeline. */
+function buildResponse(
   finalResults: SearchResult[],
-  params: FinalizeResultsParams,
-  searchStartMs: number
+  params: FinalizeResultsParams
 ): SearchResponse {
-  const latencyMs = Date.now() - searchStartMs;
-  const topRefs = finalResults
-    .slice(0, 5)
-    .map((r) => ({ id: r.id, score: Math.round(r.score * 1000) / 1000, collection: r.collection }));
-  stateManager.updateSearchEvent(params.eventId, {
-    resultCount: finalResults.length,
-    latencyMs,
-    topResultRefs: JSON.stringify(topRefs),
-  });
   const response: SearchResponse = {
     results: finalResults,
     total: finalResults.length,
@@ -1301,7 +1288,6 @@ export function reconcileNextOffset(
 export async function finalizeResults(
   qdrantClient: QdrantClient,
   daemonClient: DaemonClient,
-  stateManager: SqliteStateManager,
   params: FinalizeResultsParams
 ): Promise<SearchResponse> {
   const includeScoped = filterResultsByPathGlob(params.allResults, params.options.pathGlob);
@@ -1463,12 +1449,10 @@ export async function finalizeResults(
   // is the effectiveBranch (applyEffectiveBranch upstream; "*" on an auto-widen).
   collapseResultBranchFields(combinedResults, concreteBranchFilter(params.options.branch));
 
-  const response = recordAndBuildResponse(
-    stateManager,
-    combinedResults,
-    { ...params, collectionsToSearch: collectionsSearched },
-    params.searchStartMs
-  );
+  const response = buildResponse(combinedResults, {
+    ...params,
+    collectionsToSearch: collectionsSearched,
+  });
   // The orchestrator stamps `translation` on top of this once it knows how the
   // second leg ended; this leg only knows about its own rerank.
   response.pipeline = { rerank: reranked.outcome };

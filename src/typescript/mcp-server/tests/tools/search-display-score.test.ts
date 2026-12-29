@@ -10,12 +10,11 @@
  * returned nothing. See finalizeResults in search-helpers.ts.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { finalizeResults } from '../../src/tools/search-helpers.js';
 import type { SearchResult } from '../../src/tools/search-types.js';
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
-import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
 
 function hit(
   id: string,
@@ -36,11 +35,10 @@ describe('finalizeResults — displayed score stays raw (threshold-aligned)', ()
   it('orders by the path boost but returns the pre-boost similarity in `score`', async () => {
     const qdrant = {} as unknown as QdrantClient; // no parent/graph expansion
     const daemon = {} as unknown as DaemonClient; // rerank off by default
-    const state = { updateSearchEvent: vi.fn() } as unknown as SqliteStateManager;
 
     // A: lower raw cosine but its path spells out every query token → boosted.
     // B: higher raw cosine but a path-irrelevant file → no boost.
-    const response = await finalizeResults(qdrant, daemon, state, {
+    const response = await finalizeResults(qdrant, daemon, {
       allResults: [
         hit('A', 0.5, 'src/auth/auth_session_service.ts'),
         hit('B', 0.55, 'src/misc/unrelated.ts'),
@@ -48,8 +46,6 @@ describe('finalizeResults — displayed score stays raw (threshold-aligned)', ()
       mode: 'semantic',
       limit: 10,
       options: { query: 'auth session service' },
-      eventId: 'evt-1',
-      searchStartMs: Date.now(),
       query: 'auth session service',
       scope: 'global', // skips the project-only indexing probe
       collectionsToSearch: ['projects'],
@@ -69,9 +65,8 @@ describe('finalizeResults — displayed score stays raw (threshold-aligned)', ()
   it('treats identifier queries as implementation intent so source can outrank tests', async () => {
     const qdrant = {} as unknown as QdrantClient;
     const daemon = {} as unknown as DaemonClient;
-    const state = { updateSearchEvent: vi.fn() } as unknown as SqliteStateManager;
 
-    const response = await finalizeResults(qdrant, daemon, state, {
+    const response = await finalizeResults(qdrant, daemon, {
       allResults: [
         hit('test', 0.53, 'tests/events/event_transform_engine.test.ts', { file_type: 'code' }),
         hit('impl', 0.5, 'src/events/event_transform_engine.ts', { file_type: 'code' }),
@@ -79,8 +74,6 @@ describe('finalizeResults — displayed score stays raw (threshold-aligned)', ()
       mode: 'semantic',
       limit: 10,
       options: { query: 'EventTransformEngine behavior' },
-      eventId: 'evt-2',
-      searchStartMs: Date.now(),
       query: 'EventTransformEngine behavior',
       scope: 'global',
       collectionsToSearch: ['projects'],
