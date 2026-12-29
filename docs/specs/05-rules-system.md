@@ -31,7 +31,7 @@ At session start:
 
 1. MCP server queries `rules` collection
 2. Filters: all global rules + current project's rules
-3. Orders: global rules first (by creation date), then project rules (by creation date)
+3. Orders: global rules first, then project rules; in each group, highest `priority` first, then newest first
 4. Formatted and injected into system context
 
 ### Rule Management
@@ -41,9 +41,9 @@ At session start:
 ```bash
 wqm rules list                      # List all rules (global + all projects)
 wqm rules list --global             # List global rules only
-wqm rules list --project <path>     # List rules for specific project
+wqm rules list --project <id>       # List rules for specific project
 wqm rules add --label "prefer-uv" --content "Use uv instead of pip" --global
-wqm rules add --label "use-pytest" --content "Use pytest for testing" --project .
+wqm rules add --label "use-pytest" --content "Use pytest for testing" --project .  # not read by sessions yet, see Known Issues
 wqm rules remove --label "prefer-uv" --global
 ```
 
@@ -72,6 +72,21 @@ Found 2026-05-29 while reviewing/repairing behavioral rules. Fixed since: `updat
 edits the stored rule in place, `remove` deletes every rule with that label in the
 scope, `list` includes the global rules, and `add` refuses a label already in use
 (see [Similar Rules on Add](02-collection-architecture.md#similar-rules-on-add)).
+
+**Some stored rules are out of reach.**
+
+- `add` and `update` may go through the queue when the daemon cannot reach Qdrant, and
+  the queue derives the point id in its own way. A later direct `update` of such a rule
+  stores a second one with the same label and leaves the old text.
+- `remove` does not find a global rule whose `tenant_id` is empty, and answers success.
+- No session reads a project rule stored without `project_id`, and `update` does not find
+  it. The same goes for one written by `wqm rules add --project`, whose scope is
+  `project:<id>` instead of `project`.
+- `wqm rules` takes a path in `--project`, but does not turn it into the project's id.
+- `wqm rules remove` fails for every rule: it sends the label where the daemon wants a UUID.
+
+On 2026-12-29, 16 of 92 stored rules had come through the queue: 11 global ones with an
+empty `tenant_id` and 5 project ones without `project_id`.
 
 **Rules writes are NOT gated.** `add` / `update` / `remove` mutate persistent,
 cross-session, cross-project shared state with no confirmation — unlike

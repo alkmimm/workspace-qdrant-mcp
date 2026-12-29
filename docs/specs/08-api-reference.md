@@ -175,11 +175,11 @@ rules({
 - `add`: Create new rule (queued for daemon)
 - `update`: Update existing rule (queued for daemon)
 - `remove`: Remove rule (queued for daemon)
-- `list`: List rules (implemented as a search query against the rules collection)
+- `list`: List rules, by scope
 
-**Implementation note:** The `list` action is internally a semantic search with scope filtering. This allows consistent behavior with other collection queries while providing a simpler interface for rule management.
+**Implementation note:** `remove` is always queued. The daemon writes `add` and `update` at once, and they are queued only when it answers that Qdrant is unavailable. `list` reads the rules collection with a scope filter and compares no vectors. When Qdrant fails or is slow, it answers from the local mirror, and `message` says so.
 
-**Uniqueness:** `label` + `scope` must be unique (within a project, for project rules): `add` refuses a label already in use and returns the rule that has it. When this check cannot run, the rule is saved and `hint` says so. A global rule and a project rule can have the same label.
+**Uniqueness:** `label` + `scope` must be unique (within a project, for project rules): `add` refuses a label already in use and returns the rule that has it. When this check cannot run, the add goes on and `hint` says so. A global rule and a project rule can have the same label.
 
 **Similar rules:** `add` returns `closest_rules`, the three stored rules nearest in meaning, for the caller to check whether one repeats or contradicts the new rule. See [Similar Rules on Add](02-collection-architecture.md#similar-rules-on-add).
 
