@@ -307,6 +307,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # that reference it. Hermetic (tempdir SQLite with the full schema, a git2
 # worktree) and silent when it breaks: the session just never activates its
 # project (31 FOREIGN KEY failures in 10 minutes, measured 2026-12-28).
+# The gRPC filter takes the service's whole `tests` module: every way to
+# register, activate and release a project goes through the same code.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
@@ -319,10 +321,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     || { echo "GATE: expected exactly 6 re-registration tests in core"; exit 1; }; \
     ORT_LIB_LOCATION=/opt/onnxruntime/lib \
     cargo test -p workspace-qdrant-grpc --lib -- \
-        worktree_reregistration_tests \
-        --test-threads=4 2>&1 | tee /tmp/reregistration-grpc.log; \
-    grep -q "^test result: ok\. 4 passed; 0 failed" /tmp/reregistration-grpc.log \
-    || { echo "GATE: expected exactly 4 worktree re-registration tests in grpc"; exit 1; }
+        services::project_service::tests:: \
+        --test-threads=4 2>&1 | tee /tmp/project-service-grpc.log; \
+    grep -q "^test result: ok\. 37 passed; 0 failed" /tmp/project-service-grpc.log \
+    || { echo "GATE: expected exactly 37 project_service tests in grpc. If you ADDED a \
+test here, bump this count and the one in .github/workflows/ci.yml."; exit 1; }
 
 # #224 overlap-fix tests run here for the same reason: hermetic (in-memory
 # SQLite + tempdir git fixtures, no FTS5/timing dependence) and they guard

@@ -178,13 +178,13 @@ jobs:
         working-directory: src/rust
         run: cargo build --release
 
-      - name: Worktree re-registration tests (gRPC)
+      - name: Project service tests (gRPC)
         working-directory: src/rust
         # Unit tests of the crate the next step excludes; they need no Qdrant.
         # The exact count fails the step if a rename empties the filter.
         run: |
-          cargo test --release -p workspace-qdrant-grpc --lib -- worktree_reregistration_tests 2>&1 | tee "$RUNNER_TEMP/reregistration.log"
-          grep -q "^test result: ok\. 4 passed; 0 failed" "$RUNNER_TEMP/reregistration.log"
+          cargo test --release -p workspace-qdrant-grpc --lib -- services::project_service::tests:: 2>&1 | tee "$RUNNER_TEMP/project-service.log"
+          grep -q "^test result: ok\. 37 passed; 0 failed" "$RUNNER_TEMP/project-service.log"
 
       - name: Test
         working-directory: src/rust
