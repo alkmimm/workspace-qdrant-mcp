@@ -277,26 +277,41 @@ describe('SearchTool — fallback and collectionExists', () => {
     expect(exists).toBe(true);
   });
 
-  it('should return false when collection does not exist', async () => {
+  async function toolWhoseGetCollectionFailsWith(error: Error): Promise<SearchTool> {
     const QdrantClientMock = await import('@qdrant/js-client-rest');
     vi.mocked(QdrantClientMock.QdrantClient).mockImplementationOnce(
       () =>
         ({
           search: vi.fn(),
           scroll: vi.fn(),
-          getCollection: vi.fn().mockRejectedValue(new Error('Not found')),
+          getCollection: vi.fn().mockRejectedValue(error),
         }) as unknown as ReturnType<typeof QdrantClientMock.QdrantClient>
     );
-
-    const newTool = new SearchTool(
+    return new SearchTool(
       { qdrantUrl: 'http://localhost:6333' },
       mockDaemonClient,
       mockStateManager,
       mockProjectDetector
     );
+  }
+
+  it('should return false when collection does not exist', async () => {
+    const newTool = await toolWhoseGetCollectionFailsWith(
+      Object.assign(new Error('Not Found'), { status: 404 })
+    );
 
     const exists = await newTool.collectionExists('nonexistent');
 
     expect(exists).toBe(false);
+  });
+
+  it('does not call a collection missing when Qdrant could not say', async () => {
+    const newTool = await toolWhoseGetCollectionFailsWith(
+      new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+    );
+
+    await expect(newTool.collectionExists('projects')).rejects.toThrow(
+      'Could not check collection projects: Qdrant is unreachable (connect ECONNREFUSED)'
+    );
   });
 });

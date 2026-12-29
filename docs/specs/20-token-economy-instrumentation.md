@@ -220,9 +220,8 @@ Otherwise it says why there was no answer:
 | `invalid_args` | `retrieve` | Refused: the arguments do not identify a document. |
 
 The daemon counts the first three in `memexd_mcp_search_unresolved_recent`; any
-other value is invisible there. Two failures still read as an ordinary empty
-result: an answer with `success: false`, and a semantic search while Qdrant is
-down, whose legs swallow the error.
+other value is invisible there. An answer with `success: false` still reads as an
+ordinary empty result.
 
 A semantic search may run its pipeline several times (translated leg, all-branches
 retry, probes), so its row is closed once, by the orchestrator, with what the

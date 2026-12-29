@@ -324,7 +324,10 @@ export interface SearchResponse {
   query: string;
   mode: SearchMode;
   scope: SearchScope;
+  /** What was searched, without the collections that could not be read. */
   collections_searched: string[];
+  /** `uncertain`: part of the search did not run, and zero results prove nothing; or
+   *  all of it ran, but may mix the clones of a project. `status_reason` says which. */
   status?: 'ok' | 'uncertain';
   status_reason?: string;
   /** The project the search answered from (project scope only): tenant id,
@@ -335,8 +338,8 @@ export interface SearchResponse {
   project_id?: string;
   project_path?: string;
   project_source?: ProjectSource;
-  /** One-line in-band teaching hint, attached only when the results contain
-   *  code symbols — points the agent at the `graph` tool for callers/impact.
+  /** What to do next: why an answer is empty, where else to look when the search
+   *  did not complete, or the `graph` tool when the results contain code symbols.
    *  Subagents never receive the server's MCP `instructions`, so a hint carried
    *  in the result body is the only channel that reliably teaches the next
    *  tool. Absent otherwise. Item 3 of the agent-ergonomics work. */

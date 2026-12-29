@@ -18,6 +18,7 @@ import {
   FIELD_FILE_PATH,
   FIELD_DELETED,
 } from '../common/native-bridge.js';
+import { componentMatchesFilter } from '../utils/component-detector/index.js';
 
 /**
  * Extract the deterministic path prefix from a glob pattern.
@@ -237,4 +238,22 @@ export function buildFilter(params: FilterParams): Record<string, unknown> | nul
   if (mustConditions.length > 0) filter.must = mustConditions;
   if (mustNotConditions.length > 0) filter.must_not = mustNotConditions;
   return filter;
+}
+
+/**
+ * The component, tag and test conditions of {@link buildFilter}, for a chunk that was asked
+ * for by id, where Qdrant takes no filter. The component matches by prefix, as documented.
+ * The chunk's scope, path and file type are the caller's to check.
+ */
+export function payloadPassesFilter(
+  payload: Record<string, unknown>,
+  { component, tag, tags, excludeTests }: Partial<FilterParams>
+): boolean {
+  const has = (field: string, wanted: string): boolean => [payload[field]].flat().includes(wanted);
+  return (
+    (!component || componentMatchesFilter(String(payload['component_id']), component)) &&
+    (!tag || has(FIELD_CONCEPT_TAGS, tag)) &&
+    (!tags?.length || tags.some((wanted) => has(FIELD_CONCEPT_TAGS, wanted))) &&
+    (!excludeTests || !has(FIELD_INGEST_TAGS, 'test'))
+  );
 }

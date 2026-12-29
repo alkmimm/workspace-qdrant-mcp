@@ -510,36 +510,58 @@ This is external to the MCP server and optional.
 
 When a project is renamed or its `project_id` changes (e.g., due to disambiguation when a second clone is detected), the rules records in Qdrant must have their `project_id` field updated to maintain association.
 
-### Health Status Integration
+### Search Status
 
-Health monitoring is **server-internal** and affects search responses:
+`success: true` says that the tool answered. Whether the search ran in full is
+in `status`: while it is `uncertain`, zero hits prove nothing. An exact search
+sets `status` only when it could not run. In `libraries` and `scratchpad` it
+reads just the first `max(4 × (offset + limit), 100)` chunks, and does not say
+so.
 
-**When system is healthy** (daemon + Qdrant connected):
+| Field                  | Meaning                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `status`               | `ok`: everything asked for was read. `uncertain`: part of it was not read, or read in a weaker way |
+| `status_reason`        | only with `uncertain`: what was not searched, and why                                             |
+| `hint`                 | optional: what to do next                                                                         |
+| `collections_searched` | what was searched, without the collections that could not be read                                 |
+
+With Qdrant stopped:
 
 ```json
 {
-  "results": [...],
-  "status": "healthy"
-}
-```
-
-**When system is unhealthy** (daemon or Qdrant unavailable):
-
-```json
-{
-  "results": [...],
+  "success": true,
+  "results": [],
+  "total": 0,
+  "collections_searched": [],
   "status": "uncertain",
-  "reason": "daemon_unavailable",
-  "message": "Results may be incomplete. File changes since daemon went offline are not reflected."
+  "status_reason": "Not searched — projects: Qdrant is unreachable (connect ECONNREFUSED 127.0.0.1:6333)",
+  "hint": "This search did not complete (see status_reason), so what it did not find may still exist. For project code use `grep`, which needs the daemon but not Qdrant, or search the files on disk."
 }
 ```
 
-The `uncertain` status indicates that:
+When only a part fails, the hits of the rest are returned and `status_reason`
+names that part, for example `projects (semantic)`. A search that failed and
+found nothing is recorded in `search_events` with the outcome `error`.
 
-- Search results are from the last known state
-- Recent file changes may not be indexed
-- Memory rules may be stale
-- The user should be aware results might be incomplete
+One case is `uncertain` although everything was read: a project with several
+clones and more than 500 active base points, whose hits may mix the clones.
+There, zero hits are a real miss.
+
+A separate `health` block is present while the daemon or Qdrant is down. It
+comes from a background check every 30 seconds, so for a while it can disagree
+with `status`, which is about this search:
+
+```json
+{
+  "health": {
+    "status": "uncertain",
+    "reason": "qdrant_unavailable",
+    "message": "Qdrant is unavailable. Search functionality is limited."
+  }
+}
+```
+
+`reason` is `daemon_unavailable`, `qdrant_unavailable` or `both_unavailable`.
 
 ### Indexing-Progress Block
 

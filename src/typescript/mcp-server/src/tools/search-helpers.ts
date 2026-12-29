@@ -32,29 +32,25 @@ import {
   resolveDerankConfig,
 } from './search-types.js';
 import { recordCacheLookup, recordMulticloneSearch } from '../telemetry/metrics.js';
-import { buildFilter } from './search-filters.js';
+import { describeFailures, type SearchFailure } from './search-failure.js';
+import { buildFilter, payloadPassesFilter } from './search-filters.js';
 import { dedupeIdenticalBodies } from './search-shaping.js';
-import { filterResultsByPathExclude, applyPathDerank } from './search-path-filters.js';
+import { applyPathDerank, keepResultsInScope } from './search-path-filters.js';
 import { helpRef } from './help-topics.js';
 import {
   searchCollection,
   applyRRFFusion,
-  resultFileKey,
+  dedupeByFile,
   expandParentContext,
-  fallbackSearch,
 } from './search-qdrant.js';
 import { expandGraphContext } from './search-graph-context.js';
 import { logDebug } from '../utils/logger.js';
-import { matchesPathInclude } from '../utils/path-glob.js';
 import { truncateChars } from '../utils/truncate.js';
 import {
-  collapseResultBranchFields,
   concreteBranchFilter,
-  dropFallbackDuplicatesByPath,
   resolveEffectiveBranch,
   resolveProjectIdentity,
 } from './branch-scope.js';
-import { admitFallbackEntries } from './fallback-guard.js';
 import { indexStaleWarning } from './index-staleness.js';
 import { checkoutLagOf, checkoutStaleWarning } from './checkout-staleness.js';
 import { FIELD_BASE_POINT, FIELD_BRANCH, FIELD_TENANT_ID } from '../common/native-bridge.js';
@@ -350,25 +346,37 @@ export function resolveSparseCollection(collectionsToSearch: string[]): string {
     : (collectionsToSearch[0] ?? 'projects');
 }
 
-/** Generate dense and sparse embeddings. Returns `{ fallback }` on daemon error. */
+/** What a query is searched with. */
+export interface QueryVectors {
+  denseEmbedding: number[] | undefined;
+  sparseVector: Record<number, number> | undefined;
+  /** The leg a hybrid search lost because its vector could not be made. */
+  failures: SearchFailure[];
+}
+
+/**
+ * Turn a query into the vectors its mode searches with, or say why there are none.
+ *
+ * The daemon reports a failed embedding provider with `success: false`, not with an
+ * error. A hybrid search left with one vector goes on with it.
+ */
 export async function generateEmbeddings(
   daemonClient: DaemonClient,
-  qdrantClient: QdrantClient,
   query: string,
   mode: SearchMode,
-  options: SearchOptions,
-  collectionsToSearch: string[],
-  fallbackContext: { currentProjectId: string | undefined; basePoints: string[] | undefined }
-): Promise<
-  | { denseEmbedding: number[] | undefined; sparseVector: Record<number, number> | undefined }
-  | { fallback: SearchResponse }
-> {
+  collectionsToSearch: string[]
+): Promise<QueryVectors | { unavailable: string }> {
   let denseEmbedding: number[] | undefined;
   let sparseVector: Record<number, number> | undefined;
+  const failures: SearchFailure[] = [];
+  const loseLeg = (part: 'semantic' | 'keyword', cause: string): void => {
+    failures.push(...collectionsToSearch.map((collection) => ({ collection, part, cause })));
+  };
   try {
     if (mode === 'hybrid' || mode === 'semantic') {
       const r = await daemonClient.embedText({ text: query });
       if (r.success) denseEmbedding = r.embedding;
+      else loseLeg('semantic', r.error_message || 'Embedding generation failed');
     }
     if (mode === 'hybrid' || mode === 'keyword') {
       // The daemon resolves sparse terms against the per-collection lexicon
@@ -379,13 +387,22 @@ export async function generateEmbeddings(
         collection: sparseCollection,
       });
       if (r.success) sparseVector = r.indices_values;
+      else loseLeg('keyword', r.error_message || 'Keyword vector generation failed');
     }
-  } catch {
-    return {
-      fallback: await fallbackSearch(qdrantClient, options, collectionsToSearch, fallbackContext),
-    };
+  } catch (error) {
+    const cause = `Daemon unavailable (${error instanceof Error ? error.message : 'unknown error'})`;
+    if (!denseEmbedding) return { unavailable: cause };
+    loseLeg('keyword', cause);
   }
-  return { denseEmbedding, sparseVector };
+  if (failures[0] && !hasVector({ denseEmbedding, sparseVector })) {
+    return { unavailable: failures[0].cause };
+  }
+  return { denseEmbedding, sparseVector, failures };
+}
+
+/** An empty keyword vector (no known word in the query) searches nothing. */
+function hasVector(vectors: Pick<QueryVectors, 'denseEmbedding' | 'sparseVector'>): boolean {
+  return Boolean(vectors.denseEmbedding) || Object.keys(vectors.sparseVector ?? {}).length > 0;
 }
 
 export interface SearchAllCollectionsParams {
@@ -533,59 +550,63 @@ export function filterSupplementalPointsToScope<
   });
 }
 
-async function searchSupplementalSymbolCandidates(
+/**
+ * The chunks of the symbols and files that the query names. No vector is needed, only the
+ * list the daemon keeps in SQLite. `undefined` when it leaves nothing to ask Qdrant for.
+ */
+export async function searchSupplementalSymbolCandidates(
   qdrantClient: QdrantClient,
   coll: string,
-  params: SearchAllCollectionsParams
-): Promise<SearchResult[]> {
-  if (process.env['WQM_SUPPLEMENTAL_SYMBOLS'] === '0') return [];
-  if (coll !== PROJECTS_COLLECTION || !params.currentProjectId) return [];
-  const needles = extractSupplementalNeedles(params.options.query);
-  if (needles.length === 0) return [];
-  if (!params.stateManager.isConnected()) return [];
+  params: Pick<
+    SearchAllCollectionsParams,
+    'stateManager' | 'currentProjectId' | 'basePoints' | 'options'
+  >
+): Promise<SearchResult[] | undefined> {
+  if (process.env['WQM_SUPPLEMENTAL_SYMBOLS'] === '0') return undefined;
+  if (coll !== PROJECTS_COLLECTION || !params.currentProjectId) return undefined;
+  const { query, branch, fileType } = params.options;
+  const needles = extractSupplementalNeedles(query);
+  if (needles.length === 0) return undefined;
+  if (!params.stateManager.isConnected()) return undefined;
   const watchFolderId = params.stateManager.getWatchFolderIdByTenantId(params.currentProjectId);
-  if (!watchFolderId) return [];
+  if (!watchFolderId) return undefined;
 
-  const effectiveBranch = concreteBranchFilter(params.branch);
-  const fallbackBranch = concreteBranchFilter(params.fallbackBranch);
+  const effectiveBranch = concreteBranchFilter(branch);
+  const fallbackBranch = concreteBranchFilter(params.options.fallbackBranch);
   const branches = unique([effectiveBranch, fallbackBranch]);
   const candidates = params.stateManager.listChunkCandidates({
     watchFolderId,
     needles,
-    ...(params.fileType ? { fileType: params.fileType } : {}),
+    ...(fileType ? { fileType } : {}),
     ...(branches.length > 0 ? { branches } : {}),
     limit: SUPPLEMENTAL_SYMBOL_LIMIT,
   });
-  if (candidates.data.length === 0) return [];
+  if (candidates.data.length === 0) return undefined;
 
-  try {
-    const points = await qdrantClient.retrieve(coll, {
-      ids: candidates.data.map((candidate) => qdrantPointId(candidate.pointId)),
-      with_payload: true,
-    });
-    // Candidate ids come from the SQLite mirror (watch_folder + needle only,
-    // and known to drift); re-verify each point's payload against the caller's
-    // full scope so a match can't leak across branches or clones.
-    const scopedPoints = filterSupplementalPointsToScope(points, {
-      tenantId: params.currentProjectId,
-      branch: params.branch,
-      fallbackBranch: params.fallbackBranch,
-      basePoints: params.basePoints,
-    });
-    return scopedPoints.map((point, index) => ({
-      id: String(point.id),
-      score: SUPPLEMENTAL_SYMBOL_SCORE - index * 0.001,
-      collection: coll,
-      content: (point.payload?.['content'] as string) ?? '',
-      metadata: {
-        ...point.payload,
-        _search_type: 'keyword',
-        _supplemental_symbol_match: true,
-      },
-    }));
-  } catch {
-    return [];
-  }
+  const points = await qdrantClient.retrieve(coll, {
+    ids: candidates.data.map((candidate) => qdrantPointId(candidate.pointId)),
+    with_payload: true,
+  });
+  // Candidate ids come from the SQLite mirror (watch_folder + needle only,
+  // and known to drift); re-verify each point's payload against the caller's
+  // full scope so a match can't leak across branches or clones.
+  const scopedPoints = filterSupplementalPointsToScope(points, {
+    tenantId: params.currentProjectId,
+    branch,
+    fallbackBranch,
+    basePoints: params.basePoints,
+  }).filter((point) => payloadPassesFilter(point.payload ?? {}, params.options));
+  return scopedPoints.map((point, index) => ({
+    id: String(point.id),
+    score: SUPPLEMENTAL_SYMBOL_SCORE - index * 0.001,
+    collection: coll,
+    content: (point.payload?.['content'] as string) ?? '',
+    metadata: {
+      ...point.payload,
+      _search_type: 'keyword',
+      _supplemental_symbol_match: true,
+    },
+  }));
 }
 
 /** Build SearchCollectionParams for one collection in a fan-out search. */
@@ -623,31 +644,29 @@ function buildCollectionSearchParams(
   };
 }
 
-/** Search all target collections and collect results, tolerating partial failures. */
+/**
+ * Search all target collections: what they returned, and what could not be read.
+ *
+ * Side by side, so that a Qdrant that hangs costs one timeout and not one per
+ * collection: the answer that says so must arrive before the caller gives up.
+ */
 export async function searchAllCollections(
   qdrantClient: QdrantClient,
   params: SearchAllCollectionsParams
-): Promise<{
-  allResults: SearchResult[];
-  status: 'ok' | 'uncertain';
-  statusReason: string | undefined;
-}> {
-  const allResults: SearchResult[] = [];
-  let status: 'ok' | 'uncertain' = 'ok';
-  let statusReason: string | undefined;
-
-  for (const coll of params.collectionsToSearch) {
-    try {
-      allResults.push(
-        ...(await searchCollection(qdrantClient, buildCollectionSearchParams(coll, params)))
-      );
-      allResults.push(...(await searchSupplementalSymbolCandidates(qdrantClient, coll, params)));
-    } catch (error) {
-      status = 'uncertain';
-      statusReason = `Some collections unavailable: ${error instanceof Error ? error.message : 'unknown'}`;
-    }
-  }
-  return { allResults, status, statusReason };
+): Promise<{ allResults: SearchResult[]; failures: SearchFailure[] }> {
+  const searched = await Promise.all(
+    params.collectionsToSearch.map((coll) =>
+      searchCollection(
+        qdrantClient,
+        buildCollectionSearchParams(coll, params),
+        searchSupplementalSymbolCandidates(qdrantClient, coll, params)
+      )
+    )
+  );
+  return {
+    allResults: searched.flatMap((read) => read.results),
+    failures: searched.flatMap((read) => read.failures),
+  };
 }
 
 /** Max scratchpad notes appended by the project-memory recall lane. Small by
@@ -685,9 +704,10 @@ export function scratchpadLaneEnabled(
  * ranked top-k. Reuses the embeddings already computed for the main search.
  *
  * Best-effort and self-contained: any failure (including an absent/empty
- * scratchpad collection) degrades to `[]` so it never marks the main search
- * `uncertain` or throws. Tenant scoping comes from `buildFilter` with
- * scope='project' + projectId; results self-label via `SearchResult.collection`.
+ * scratchpad collection) degrades to fewer notes and a debug line, so it never
+ * marks the main search `uncertain` or throws. Tenant scoping comes from
+ * `buildFilter` with scope='project' + projectId; results self-label via
+ * `SearchResult.collection`.
  */
 export async function searchScratchpadLane(
   qdrantClient: QdrantClient,
@@ -713,35 +733,33 @@ export async function searchScratchpadLane(
     component: undefined,
     basePoints: undefined,
   };
-  try {
-    const hits = await searchCollection(qdrantClient, {
-      collection: SCRATCHPAD_COLLECTION,
-      mode: params.mode,
-      denseEmbedding: params.denseEmbedding,
-      sparseVector: params.sparseVector,
-      filter: buildFilter(filterParams),
-      limit: SCRATCHPAD_LANE_LIMIT,
-      scoreThreshold: params.scoreThreshold,
-    });
-    // searchCollection concatenates the dense + sparse legs WITHOUT fusion, so
-    // in hybrid mode the same note arrives twice. Collapse by id (keep the
-    // better score) and cap — the lane is a small recall nudge, not a ranked
-    // result set, so a coarse score max across legs is sufficient here.
-    const byId = new Map<string, SearchResult>();
-    for (const h of hits) {
-      const existing = byId.get(h.id);
-      if (!existing || h.score > existing.score) byId.set(h.id, h);
-    }
-    return Array.from(byId.values())
-      .sort((a, b) => b.score - a.score)
-      .slice(0, SCRATCHPAD_LANE_LIMIT);
-  } catch (err) {
+  const { results: hits, failures } = await searchCollection(qdrantClient, {
+    collection: SCRATCHPAD_COLLECTION,
+    mode: params.mode,
+    denseEmbedding: params.denseEmbedding,
+    sparseVector: params.sparseVector,
+    filter: buildFilter(filterParams),
+    limit: SCRATCHPAD_LANE_LIMIT,
+    scoreThreshold: params.scoreThreshold,
+  });
+  if (failures.length > 0) {
     logDebug('Scratchpad recall lane failed; omitting', {
       project_id: params.projectId,
-      error: err instanceof Error ? err.message : String(err),
+      error: describeFailures(failures),
     });
-    return [];
   }
+  // searchCollection concatenates the dense + sparse legs WITHOUT fusion, so
+  // in hybrid mode the same note arrives twice. Collapse by id (keep the
+  // better score) and cap — the lane is a small recall nudge, not a ranked
+  // result set, so a coarse score max across legs is sufficient here.
+  const byId = new Map<string, SearchResult>();
+  for (const h of hits) {
+    const existing = byId.get(h.id);
+    if (!existing || h.score > existing.score) byId.set(h.id, h);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, SCRATCHPAD_LANE_LIMIT);
 }
 
 export interface FinalizeResultsParams {
@@ -1087,30 +1105,6 @@ function applyPathRelevanceBoost(results: SearchResult[], query: string): void {
   }
 }
 
-/** Collapse multiple chunks of the same file into a single hit, keeping the
- * highest-scored chunk. Input MUST already be sorted by score descending so
- * the first occurrence per file is the best one.
- *
- * Without this, a large or repetitive file contributes several chunk-level
- * hits that each consume a top-k slot — e.g. one query returned the same
- * `watchdog.rs` four times in the top 6, crowding out other relevant files
- * and tanking recall. Dense and sparse hits from the same file also collide.
- * Identity comes from {@link resultFileKey}: the per-file `document_id`
- * (shared by every chunk of a file, stable across branches) with path/id
- * fallbacks for collections that don't carry it. Exact/FTS5 search has its
- * own line-level path and never reaches this function. */
-function dedupeByFile(results: SearchResult[]): SearchResult[] {
-  const seen = new Set<string>();
-  const deduped: SearchResult[] = [];
-  for (const result of results) {
-    const key = resultFileKey(result);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(result);
-  }
-  return deduped;
-}
-
 /** How many top deduped candidates to send to the cross-encoder reranker.
  * Cross-encoder scoring is O(pool) CPU work, so we cap the pool — the relevant
  * file is almost always within the top ~30 of the bi-encoder + path-boost order
@@ -1235,26 +1229,6 @@ async function rerankResults(
   }
 }
 
-/** Fuse, sort, expand context, update event, and assemble the final response. */
-function filterResultsByPathGlob(
-  results: SearchResult[],
-  pathGlob: string | undefined
-): SearchResult[] {
-  if (!pathGlob) return results;
-  return results.filter((result) => {
-    const relativePath =
-      typeof result.metadata['relative_path'] === 'string'
-        ? result.metadata['relative_path']
-        : undefined;
-    const filePath =
-      typeof result.metadata['file_path'] === 'string' ? result.metadata['file_path'] : undefined;
-    return (
-      (relativePath !== undefined && matchesPathInclude(relativePath, pathGlob)) ||
-      (filePath !== undefined && matchesPathInclude(filePath, pathGlob))
-    );
-  });
-}
-
 /** Slice one page out of the ranked result list. Pure + exported so the
  *  no-overlap property is unit-testable: paginate(ranked,0,n) and
  *  paginate(ranked,n,n) over the same list yield disjoint pages. `hasMore` is
@@ -1286,42 +1260,16 @@ export function reconcileNextOffset(
   return undefined;
 }
 
+/** Fuse, sort, expand context, update event, and assemble the final response. */
 export async function finalizeResults(
   qdrantClient: QdrantClient,
   daemonClient: DaemonClient,
   params: FinalizeResultsParams
 ): Promise<SearchResponse> {
-  const includeScoped = filterResultsByPathGlob(params.allResults, params.options.pathGlob);
-  // Hard per-call exclude (`pathExclude`) — drop anything under the excluded path
-  // BEFORE fusion/pagination so page sizes and next_offset stay honest.
-  const scopedResults = filterResultsByPathExclude(
-    includeScoped,
-    params.options.pathExclude,
-    params.options.pathGlob
-  );
-  // The branch widening in `branchFilterClause` is a plain OR, so a file changed
-  // on the caller's branch comes back twice — current and base-branch generation.
-  // Drop the base-branch copy for any path the caller's branch already answered,
-  // BEFORE fusion, so the stale generation cannot win on score and cannot shape
-  // the ranking either. Same precedence `list` and the FTS lanes apply.
-  const resultPath = (r: SearchResult): string | undefined =>
-    (r.metadata['relative_path'] ?? r.metadata['file_path']) as string | undefined;
-  // Then the trunk-only entries that survive must be ones whose trunk copy IS
-  // the branch's copy — not changed between the tips, not held by the branch
-  // (see fallback-guard): a file the branch deleted or changed is never filled.
-  const branchScoped = await admitFallbackEntries(
-    dropFallbackDuplicatesByPath(
-      scopedResults,
-      params.options.branch,
-      params.options.fallbackBranch,
-      resultPath,
-      (r) => r.metadata['branch']
-    ),
-    params.options.fallbackGuard,
-    resultPath,
-    (r) => r.metadata['branch']
-  );
-  const fusedResults = applyRRFFusion(branchScoped, params.mode);
+  // BEFORE fusion/pagination, so page sizes and next_offset stay honest and a stale
+  // generation cannot shape the ranking.
+  const inScope = await keepResultsInScope(params.allResults, params.options);
+  const fusedResults = applyRRFFusion(inScope, params.mode);
   // Snapshot the pre-boost score per result (raw cosine for semantic, RRF for
   // hybrid) so it can be RESTORED for display after ranking. The path-relevance
   // boost and the cross-encoder rerank below are RANKING signals ONLY — they
@@ -1440,15 +1388,6 @@ export async function finalizeResults(
     scratchpadHits.length > 0 && !params.collectionsToSearch.includes(SCRATCHPAD_COLLECTION)
       ? [...params.collectionsToSearch, SCRATCHPAD_COLLECTION]
       : params.collectionsToSearch;
-
-  // Collapse the per-hit `branch` metadata AFTER all branch filtering, dedup and
-  // context expansion are done (so nothing downstream reads the full set) and
-  // BEFORE response shaping (so bytes reflect what ships). The Qdrant payload
-  // spread in hitToResult carries `file_metadata.branches` as a ~60-name array
-  // in a many-branch repo — the same noise the grep/exact surfaces collapse via
-  // the shared helper (CLAUDE.md shared-behavior rule). `params.options.branch`
-  // is the effectiveBranch (applyEffectiveBranch upstream; "*" on an auto-widen).
-  collapseResultBranchFields(combinedResults, concreteBranchFilter(params.options.branch));
 
   const response = buildResponse(combinedResults, {
     ...params,

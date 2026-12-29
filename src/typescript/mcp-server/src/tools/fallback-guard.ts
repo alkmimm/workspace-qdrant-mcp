@@ -115,19 +115,26 @@ export async function admitFallbackEntries<T>(
 
 /**
  * Filter an auto-widened (`branch:"*"`) result through the guard. The widen
- * runs when the caller's branch answered nothing, so every widened entry is
+ * runs when the caller's branch answered nothing, so a widened entry is
  * another branch's copy; one whose path the caller's branch deleted or changed
  * is that other branch's content, not the caller's, and must not come back as
  * if it were (emnify: a symbol only in a file the branch had deleted). Returns
  * the admitted entries and how many were withheld.
+ *
+ * The semantic lane also widens when its branch answered nothing because part of the
+ * search failed, and may then find the branch's own files. Only then does it pass
+ * `branchOf`, which tells them apart.
  */
 export async function guardWidened<T>(
   entries: readonly T[],
   guard: FallbackGuard | undefined,
-  pathOf: (entry: T) => string | undefined
+  pathOf: (entry: T) => string | undefined,
+  branchOf: (entry: T) => unknown = (): undefined => undefined
 ): Promise<{ kept: T[]; withheld: number }> {
   if (!guard) return { kept: [...entries], withheld: 0 };
-  const kept = await guard.admit(entries, pathOf);
+  const kept = await guard.admit(entries, (entry) =>
+    normalizeBranchList(branchOf(entry)).includes(guard.branch) ? undefined : pathOf(entry)
+  );
   return { kept, withheld: entries.length - kept.length };
 }
 

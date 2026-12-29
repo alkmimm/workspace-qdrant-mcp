@@ -594,7 +594,7 @@ When `includeLibraries=true` or multiple collections are searched, each collecti
 
 #### Fallback Search
 
-When the daemon is unavailable, the system falls back to text matching (Qdrant scroll + substring match). Fallback results receive a fixed score of `0.5` and are not subject to scoreThreshold filtering.
+When a query has no vector to search with, because the daemon or its embedding provider is down, the system falls back to text matching (Qdrant scroll + substring match): it looks for the whole query, literally, in the first `3 × (offset + limit)` chunks of each collection. In project scope, or with an explicit `projectId`, the symbols that the query names come first: the daemon's list of them is in SQLite, so finding them needs no vector. The answer is always `uncertain`, and offers no next page. Text matches receive a fixed score of `0.5` and are not subject to scoreThreshold filtering.
 
 #### Rules Duplication Detection
 
