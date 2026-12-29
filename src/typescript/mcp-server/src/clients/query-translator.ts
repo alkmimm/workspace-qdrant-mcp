@@ -26,7 +26,7 @@
  */
 
 import { logDebug } from '../utils/logger.js';
-import { classifyQueryLanguage } from '../utils/query-language.js';
+import { isUntranslated } from '../utils/query-language.js';
 
 /** Env var that activates translation (endpoint base URL, no path). */
 export const TRANSLATE_BASE_URL_ENV = 'WQM_TRANSLATE_BASE_URL';
@@ -215,9 +215,9 @@ export function sanitizeTranslation(raw: string, original: string): string | nul
   // Qdrant através de uma API..." — which is not an echo and sits well under
   // the length cap, so every earlier check passes it. Searching that as the
   // "translated" leg would spend a query re-running the language the original
-  // leg already covers. Reusing the phase-1 gate keeps one definition of
-  // "looks non-English" for both routing and validation.
-  if (classifyQueryLanguage(cleaned).isLikelyNonEnglish) return null;
+  // leg already covers. The check builds on the phase-1 gate, which keeps one
+  // definition of "looks non-English" for both routing and validation.
+  if (isUntranslated(cleaned, original)) return null;
 
   return cleaned;
 }

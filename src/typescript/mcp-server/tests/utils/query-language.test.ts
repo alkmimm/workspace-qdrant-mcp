@@ -56,6 +56,12 @@ describe('classifyQueryLanguage', () => {
     expect(verdict.isLikelyNonEnglish).toBe(false);
   });
 
+  it('does not fire on an English query quoting one accented name', () => {
+    // The name itself ends like a Portuguese word: one against one is a tie.
+    expect(classifyQueryLanguage('commit by João').isLikelyNonEnglish).toBe(false);
+    expect(classifyQueryLanguage('commit João').isLikelyNonEnglish).toBe(true);
+  });
+
   it('uses Portuguese morphology when function words alone fall short', () => {
     // Only `onde` is a function word here; `usando` (-ando) has to carry it
     // past the floor. Caught by the dataset acceptance test below, not by any
@@ -68,10 +74,11 @@ describe('classifyQueryLanguage', () => {
   });
 
   it('does not let short English words trip a Romance suffix', () => {
-    // The 4-char prefix guard is what stops "and"/"end"/"undo"-shaped tokens.
     for (const q of ['undo the last write', 'append and end the batch']) {
       expect(classifyQueryLanguage(q).isLikelyNonEnglish).toBe(false);
     }
+    // An ending needs two letters before it: "dao" and "vista" are not "-ao" and "-ista".
+    expect(classifyQueryLanguage('dao vista').romanceWords).toBe(0);
   });
 
   it('catches Portuguese typed without accents and without question words', () => {
@@ -86,6 +93,100 @@ describe('classifyQueryLanguage', () => {
     }
   });
 
+  it('catches unaccented Portuguese that is mostly content words', () => {
+    // No function word, or only `do`, which English claims too.
+    for (const q of [
+      'estoque minimo produto alerta reposicao',
+      'historico precos fornecedor',
+      'falha ao importar planilha',
+      'horario do medico',
+      'excluir endereco entrega',
+    ]) {
+      expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(true);
+    }
+  });
+
+  it('catches Portuguese grammar around English jargon', () => {
+    // Nothing but short prepositions gives these away.
+    for (const q of [
+      'upload com timeout na api',
+      'commit com rebase no branch',
+      'merge sem conflict na release',
+      'token por header ou cookie',
+      'cache dos tokens nas sessions',
+      'backup das tables no bucket',
+      'erro no login',
+      'os endpoints de login',
+      'layout do card no dashboard',
+      'warning no build do worker',
+    ]) {
+      expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(true);
+    }
+  });
+
+  it('catches Portuguese around an English noun of the code', () => {
+    for (const q of [
+      'paginação no search',
+      'validação de query',
+      'ordenacao no search',
+      'permissao de files',
+    ]) {
+      expect(classifyQueryLanguage(q), q).toMatchObject({
+        isLikelyNonEnglish: true,
+        englishWords: 1,
+      });
+    }
+    // The noun still counts against a single Portuguese word.
+    expect(classifyQueryLanguage('servidor query').isLikelyNonEnglish).toBe(false);
+  });
+
+  it('reads a word the same with, without and with decomposed accents', () => {
+    const accented = 'histórico de preços do próximo mês';
+    for (const q of [accented, 'historico de precos do proximo mes', accented.normalize('NFD')]) {
+      expect(classifyQueryLanguage(q), q).toMatchObject({
+        isLikelyNonEnglish: true,
+        romanceWords: 4,
+      });
+    }
+    expect(classifyQueryLanguage('configuração'.normalize('NFD')).hasDiacritic).toBe(true);
+  });
+
+  it('needs more than words English shares with Portuguese', () => {
+    for (const q of [
+      'no retry as fallback for os signals',
+      'TODO comments with no owner',
+      'intro outro animation no delay',
+      'de novo genome assembly',
+      'persist todos as json',
+      'mark todo as done',
+      'do once no retry',
+      'tests do no cleanup',
+      'if no query do full scan',
+    ]) {
+      expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(false);
+    }
+  });
+
+  it('does not count a shared word once the query has an English function word', () => {
+    // no + as + os would outvote `for` with the help of a single `dos`.
+    const query = 'no dos prompt as fallback for os images';
+    expect(classifyQueryLanguage(query)).toMatchObject({
+      isLikelyNonEnglish: false,
+      romanceWords: 1,
+      englishWords: 1,
+    });
+    expect(classifyQueryLanguage('backup dos dados no servidor').romanceWords).toBe(4);
+  });
+
+  it('leaves a long English keyword list alone when it quotes two Portuguese labels', () => {
+    const labels = 'Salvar Cancelar';
+    expect(classifyQueryLanguage(labels).isLikelyNonEnglish).toBe(true);
+    expect(
+      classifyQueryLanguage(`dialog footer button row spacing dropdown menu ${labels}`)
+        .isLikelyNonEnglish
+    ).toBe(false);
+  });
+
   it('does not read function words out of code-shaped tokens', () => {
     // da+de from a commit hash, `com` from domains, `in` from an identifier.
     for (const q of [
@@ -97,7 +198,7 @@ describe('classifyQueryLanguage', () => {
       expect(classifyQueryLanguage(q).romanceWords, q).toBe(0);
     }
     const mixed = classifyQueryLanguage('carrega pedido pelo codigo do entregador in_03_rules');
-    expect(mixed.englishWords).toBe(1); // `do`, not the `in` of the identifier
+    expect(mixed.englishWords).toBe(0); // not the `in` of the identifier
   });
 
   it('leaves English alone where it brushes the new words and endings', () => {
@@ -105,6 +206,11 @@ describe('classifyQueryLanguage', () => {
       'scenario runner for the payment vendor',
       'corridor detection de facto standard',
       'client registration form validation',
+      'travel booking scenario canada nevada',
+      'laravel tornado memento commando',
+      'calico no route to pod',
+      'factorio mod as zip',
+      'avocados and tornados no stock',
     ]) {
       expect(classifyQueryLanguage(q).isLikelyNonEnglish, q).toBe(false);
     }
