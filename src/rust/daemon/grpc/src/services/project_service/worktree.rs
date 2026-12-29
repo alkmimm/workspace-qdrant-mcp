@@ -5,7 +5,7 @@
 //! is already registered, the worktree is automatically registered under the same
 //! tenant_id.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use tonic::Status;
@@ -36,16 +36,19 @@ pub(super) enum WorktreeResult {
         canonical_path: String,
         is_high_priority: bool,
     },
+    /// The path is a worktree that already had a watch folder, which was kept.
+    /// `tenant_id` is the stored one.
+    AlreadyRegistered { tenant_id: String },
     /// The path is not a worktree, or the main project is not registered.
     NotApplicable,
 }
 
 impl ProjectServiceImpl {
-    /// Attempt worktree auto-registration when the project is not found.
+    /// Register a linked worktree as a watch folder of its main project.
     ///
-    /// Checks if the path is a git worktree and whether the main working tree
-    /// is already registered. If so, creates a new watch folder entry for the
-    /// worktree that shares the same tenant_id as the main project.
+    /// Safe to repeat: a path that already has a watch folder keeps it, and only
+    /// its activity is refreshed. Any other worktree gets a new watch folder that
+    /// shares the main project's tenant_id, provided that project is registered.
     pub(super) async fn try_worktree_auto_register(
         &self,
         effective_path: &Path,
@@ -55,26 +58,31 @@ impl ProjectServiceImpl {
         if !git_status.is_worktree {
             return Ok(WorktreeResult::NotApplicable);
         }
-
-        // Resolve the worktree's git directory and find the main worktree root
-        let git_dir = resolve_git_dir(effective_path).ok_or_else(|| {
-            debug!(
-                path = %effective_path.display(),
-                "Worktree detected but could not resolve git dir"
-            );
-            Status::not_found("Worktree git directory not found")
-        })?;
-
-        let main_root = match find_main_worktree_path(&git_dir) {
-            Some(p) => p,
-            None => {
-                debug!(
-                    path = %effective_path.display(),
-                    "Could not resolve main worktree path"
-                );
-                return Ok(WorktreeResult::NotApplicable);
-            }
+        let Some(main_root) = resolve_main_root(effective_path)? else {
+            return Ok(WorktreeResult::NotApplicable);
         };
+
+        // Build a CanonicalPath for the worktree path using purely
+        // syntactic normalization (spec §3.1). Replaces a former
+        // fs-canonicalization + to_string_lossy binding pattern that was
+        // both a Category A storage-derivation site and a §3.2.2
+        // rule-4 violation. See spec §16 for the full design.
+        let canonical_str = build_worktree_canonical_str(effective_path)?;
+
+        if let Some(tenant_id) = self
+            .refresh_worktree_record(
+                &canonical_str,
+                git_status.commit_hash.as_deref(),
+                is_high_priority,
+            )
+            .await?
+        {
+            info!(
+                "Worktree already registered: {} for project {}",
+                canonical_str, tenant_id
+            );
+            return Ok(WorktreeResult::AlreadyRegistered { tenant_id });
+        }
 
         // Compute the tenant_id for the main worktree
         let main_remote = detect_git_remote(&main_root);
@@ -94,13 +102,6 @@ impl ProjectServiceImpl {
             }
         };
 
-        // Build a CanonicalPath for the worktree path using purely
-        // syntactic normalization (spec §3.1). Replaces a former
-        // fs-canonicalization + to_string_lossy binding pattern that was
-        // both a Category A storage-derivation site and a §3.2.2
-        // rule-4 violation. See spec §16 for the full design.
-        let canonical_str = build_worktree_canonical_str(effective_path)?;
-
         self.store_worktree_record(
             &canonical_str,
             &main_tenant_id,
@@ -119,6 +120,24 @@ impl ProjectServiceImpl {
             canonical_path: canonical_str,
             is_high_priority,
         })
+    }
+
+    /// Refresh the watch folder already stored at a worktree path, if any.
+    ///
+    /// Returns its tenant_id, or `None` when the path is not registered yet.
+    async fn refresh_worktree_record(
+        &self,
+        canonical_str: &str,
+        commit_hash: Option<&str>,
+        is_high_priority: bool,
+    ) -> Result<Option<String>, Status> {
+        self.state_manager
+            .refresh_registered_worktree(canonical_str, commit_hash, is_high_priority)
+            .await
+            .map_err(|e| {
+                error!("Failed to refresh worktree watch folder: {e}");
+                Status::internal(format!("Failed to refresh worktree watch folder: {e}"))
+            })
     }
 
     async fn store_worktree_record(
@@ -163,7 +182,8 @@ impl ProjectServiceImpl {
             .map_err(|e| {
                 error!("Failed to store worktree watch folder: {e}");
                 Status::internal(format!("Failed to store worktree watch folder: {e}"))
-            })
+            })?;
+        Ok(())
     }
 
     /// Find a watch folder entry by tenant_id in the projects collection.
@@ -214,6 +234,29 @@ impl ProjectServiceImpl {
             },
         }
     }
+}
+
+/// Root of the main working tree that a linked worktree belongs to.
+///
+/// `None` when it cannot be resolved. That covers submodules, whose `.git` is a
+/// file too but does not lead to a main working tree.
+fn resolve_main_root(worktree: &Path) -> Result<Option<PathBuf>, Status> {
+    let git_dir = resolve_git_dir(worktree).ok_or_else(|| {
+        debug!(
+            path = %worktree.display(),
+            "Worktree detected but could not resolve git dir"
+        );
+        Status::not_found("Worktree git directory not found")
+    })?;
+
+    let main_root = find_main_worktree_path(&git_dir);
+    if main_root.is_none() {
+        debug!(
+            path = %worktree.display(),
+            "Could not resolve main worktree path"
+        );
+    }
+    Ok(main_root)
 }
 
 /// Build the syntactic-canonical UTF-8 string for a worktree path.
