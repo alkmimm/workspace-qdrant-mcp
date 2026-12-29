@@ -36,7 +36,7 @@ export const scratchpadToolDefinition = {
       },
       title: {
         type: 'string',
-        description: 'For update: the new title. Omit to keep the current one.',
+        description: 'For update: the new title. Omit to keep the current one; "" clears it.',
       },
       tags: {
         type: 'array',

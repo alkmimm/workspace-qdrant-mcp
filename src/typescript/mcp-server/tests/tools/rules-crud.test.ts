@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { buildRuleOptions } from '../../src/tool-builders/index.js';
 import { RulesTool, type RuleOptions } from '../../src/tools/rules.js';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
 import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
@@ -256,6 +257,18 @@ describe('RulesTool', () => {
           document_id: 'rule-1', // first point.id from the mocked scroll
         })
       );
+    });
+
+    it('clears the title with an empty string, and keeps it when it is left out', async () => {
+      const update = { action: 'update', label: 'l', content: 'c', scope: 'global' };
+      const metadata = async (args: Record<string, unknown>): Promise<unknown> => {
+        vi.mocked(mockDaemonClient.ingestText).mockClear();
+        await rulesTool.execute(buildRuleOptions({ ...update, ...args }));
+        return vi.mocked(mockDaemonClient.ingestText).mock.calls[0]?.[0].metadata;
+      };
+
+      expect(await metadata({})).toMatchObject({ title: 'TypeScript Rule' });
+      expect(await metadata({ title: '' })).not.toHaveProperty('title');
     });
 
     it('should return not found (without calling ingestText) when label does not exist', async () => {

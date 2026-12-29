@@ -167,6 +167,7 @@ rules({
     action: "add" | "update" | "remove" | "list", // Required
     label?: string,                    // Rule label (unique per scope)
     content?: string,                  // Rule content (for add/update)
+    title?: string, tags?: string[], priority?: number, // Optional metadata (add/update)
     scope?: "project" | "global",      // default: "project"
     project_id?: string,               // For project-scoped rules (auto-detected if omitted)
 });
@@ -175,7 +176,7 @@ rules({
 **Actions:**
 
 - `add`: Create new rule (queued for daemon)
-- `update`: Update existing rule (queued for daemon)
+- `update`: Update existing rule (queued for daemon). Keeps the `title`, `tags` and `priority` it is not given; `title: ""` and `tags: []` clear them
 - `remove`: Remove rule (queued for daemon)
 - `list`: List rules (implemented as a search query against the rules collection)
 
@@ -293,6 +294,8 @@ scratchpad({
     limit?: number, summary?: boolean, cursor?: string, // list paging/shaping
 });
 ```
+
+An `update` keeps the `title` and `tags` it is not given; `title: ""` and `tags: []` clear them.
 
 Notes carry write-time provenance (`origin_branch`/`origin_cwd`/`origin_worktree`) and resurface automatically in project-scoped `search`. See `help("scratchpad")` for the usage guidance.
 

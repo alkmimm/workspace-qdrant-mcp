@@ -31,7 +31,8 @@ export function buildRuleOptions(args: Record<string, unknown> | undefined): Rul
   if (projectId) options.projectId = projectId;
 
   const title = args?.['title'] as string | undefined;
-  if (title) options.title = title;
+  // An empty title is a value: on update it clears the current one.
+  if (title !== undefined) options.title = title;
 
   const tags = args?.['tags'] as string[] | undefined;
   if (tags) options.tags = tags;
