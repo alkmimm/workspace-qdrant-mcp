@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { parse as parseYaml } from 'yaml';
 
+import { isIncomplete } from '../tools/search-failure.js';
 import { determineCollections } from '../tools/search-filters.js';
 import { PROJECTS_COLLECTION } from '../tools/search-types.js';
 import type {
@@ -163,7 +164,8 @@ export interface SemanticSearchModeSummary {
 }
 
 export interface SemanticSearchVerdict {
-  grade: 'good' | 'mixed' | 'poor';
+  /** `unknown` when searches did not complete: `reasons` says how many, and why. */
+  grade: 'good' | 'mixed' | 'poor' | 'unknown';
   reasons: string[];
   thresholds: typeof DEFAULT_SEMANTIC_QUALITY_THRESHOLDS;
 }
@@ -521,6 +523,24 @@ export function classifySemanticSearchQuality(
     reasons,
     thresholds,
   };
+}
+
+/**
+ * Grade the semantic runs, unless searches did not complete: what a failed search did
+ * not find scores as a miss, and the grade would call that bad ranking.
+ */
+function judgeQueryRuns(queryRuns: readonly SemanticSearchQueryRun[]): SemanticSearchVerdict {
+  const verdict = classifySemanticSearchQuality(
+    summarizeModeRuns(queryRuns.map((queryRun) => queryRun.modes.semantic))
+  );
+  const runs = queryRuns.flatMap((queryRun) => Object.values(queryRun.modes));
+  const failed = runs.filter((run) => isIncomplete(run.status, run.statusReason));
+  if (failed.length === 0) return verdict;
+  const causes = [...new Set(failed.map((run) => run.statusReason))];
+  const reason =
+    `${failed.length} of ${runs.length} searches did not complete, so a score would measure ` +
+    `the failure and not the ranking. Fix this and run again. ${causes.join(' | ')}`;
+  return { ...verdict, grade: 'unknown', reasons: [reason] };
 }
 
 function formatPercent(value: number): string {
@@ -981,9 +1001,7 @@ export async function runSemanticSearchBenchmark(
       hybrid: summarizeModeRuns(queryRuns.map((queryRun) => queryRun.modes.hybrid)),
       exact: summarizeModeRuns(queryRuns.map((queryRun) => queryRun.modes.exact)),
     },
-    semanticVerdict: classifySemanticSearchQuality(
-      summarizeModeRuns(queryRuns.map((queryRun) => queryRun.modes.semantic))
-    ),
+    semanticVerdict: judgeQueryRuns(queryRuns),
     rescueCounts: countSemanticRescueEvents(queryRuns),
   };
 

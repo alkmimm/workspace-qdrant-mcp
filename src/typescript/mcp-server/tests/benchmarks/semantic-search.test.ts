@@ -3,13 +3,15 @@ import { describe, expect, it } from 'vitest';
 import {
   classifySemanticSearchQuality,
   evaluateSearchResults,
+  formatSemanticSearchBenchmarkReport,
   globToRegExp,
   matchesGlob,
   normalizeBenchmarkPath,
+  runSemanticSearchBenchmark,
   summarizeModeRuns,
   type SemanticSearchModeRun,
 } from '../../src/benchmarks/semantic-search.js';
-import type { SearchResult } from '../../src/tools/search.js';
+import type { SearchOptions, SearchResult } from '../../src/tools/search.js';
 
 function createResult(
   id: string,
@@ -170,5 +172,31 @@ describe('semantic-search benchmark helpers', () => {
     const verdict = classifySemanticSearchQuality(summary);
     expect(verdict.grade).toBe('good');
     expect(verdict.reasons).toEqual([]);
+  });
+
+  it('does not grade a run in which searches did not complete', async () => {
+    const runner = {
+      search: async ({ query, mode = 'semantic' as const }: SearchOptions) => ({
+        results: [],
+        total: 0,
+        query,
+        mode,
+        scope: 'all' as const,
+        collections_searched: [],
+        status: 'uncertain' as const,
+        status_reason: 'Not searched — projects: Qdrant did not answer in time',
+      }),
+    };
+
+    const report = await runSemanticSearchBenchmark(
+      runner,
+      { name: 'cases', queries: [{ id: 'q1', query: 'q', expectedFiles: ['a.ts'] }] },
+      { workspaceRoot: '', scope: 'all', warmupRuns: 0 }
+    );
+
+    expect(report.summary.semanticVerdict.grade).toBe('unknown');
+    expect(formatSemanticSearchBenchmarkReport(report)).toMatch(
+      /Semantic verdict: UNKNOWN \(3 of 3 searches did not complete.*Qdrant did not answer in time\)/
+    );
   });
 });

@@ -10,6 +10,7 @@ import { join, dirname } from 'node:path';
 
 import { describe, it, expect, vi } from 'vitest';
 import { runSearchEval } from '../../src/tools/search-eval.js';
+import { isolationBypassedReason } from '../../src/tools/search-failure.js';
 import type { ProjectDetector } from '../../src/utils/project-detector.js';
 import type { SearchBenchmarkRunner } from '../../src/benchmarks/semantic-search.js';
 
@@ -80,6 +81,53 @@ describe('runSearchEval', () => {
     expect(res.success).toBe(true);
     expect(res.modes?.semantic?.top10).toBe(0);
     expect(res.perQuery?.[0]?.semantic).toMatchObject({ top1: false, top10: false });
+  });
+
+  /** The runner above, with `answer` laid over the hybrid searches. */
+  function runnerWhoseHybrid(answer: Record<string, unknown>): SearchBenchmarkRunner {
+    const runner = makeRunner('src/tools/search.ts');
+    const search = runner.search.bind(runner);
+    runner.search = async (options) => ({
+      ...(await search(options)),
+      ...(options.mode === 'hybrid' ? answer : {}),
+    });
+    return runner;
+  }
+  const cases = ['first', 'second'].map((query) => ({
+    query,
+    expectedFiles: ['src/tools/search.ts'],
+  }));
+
+  const note = { id: 'n', score: 0.5, collection: 'scratchpad', content: '', metadata: {} };
+  const manyClones = isolationBypassedReason(501);
+
+  it.each([
+    ['found nothing', { results: [], total: 0 }, ''],
+    ['found only a project note', { results: [note], total: 1 }, ''],
+    ['found hits with the half that worked', {}, ''],
+    ['belong to a project with many clones', {}, `; ${manyClones}`],
+  ])('does not grade failed searches that %s', async (_, found, alsoSaid) => {
+    const reason = `Not searched — projects: Qdrant did not answer in time${alsoSaid}`;
+    const runner = runnerWhoseHybrid({ ...found, status: 'uncertain', status_reason: reason });
+
+    const res = await runSearchEval(runner, makeDetector('p1'), { cases });
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/^2 of 6 searches did not complete/);
+    expect(res.error?.split(reason)).toHaveLength(2); // the reason, once
+    expect(res).not.toHaveProperty('verdict');
+  });
+
+  it.each([
+    ['ran in full', { status: 'ok' }],
+    ['only lost the isolation between clones', { status: 'uncertain', status_reason: manyClones }],
+  ])('counts searches that found nothing and %s as misses', async (_, answer) => {
+    const runner = runnerWhoseHybrid({ results: [], total: 0, ...answer });
+
+    const res = await runSearchEval(runner, makeDetector('p1'), { cases });
+
+    expect(res.success).toBe(true);
+    expect(res.modes?.hybrid?.top1).toBe(0);
   });
 
   it('refuses project scope when no tenant can be resolved', async () => {

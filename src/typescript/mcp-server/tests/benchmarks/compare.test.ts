@@ -165,6 +165,21 @@ describe('compareBenchmarkReports', () => {
     );
   });
 
+  it.each(['baseline', 'variant'])('refuses a %s whose searches did not complete', (side) => {
+    // What a failed search did not find scores 0, as if the ranking had got worse.
+    const complete = report([queryRun('a', 1, 1)]);
+    const reasons = ['3 of 9 searches did not complete'];
+    const failed: ComparableReport = {
+      queries: [queryRun('a', 0, undefined)],
+      summary: { ...complete.summary, semanticVerdict: { grade: 'unknown', reasons } },
+    };
+    const [baseline, variant] = side === 'baseline' ? [failed, complete] : [complete, failed];
+
+    expect(() => compareBenchmarkReports(baseline, variant)).toThrow(
+      `The ${side} report has no score to compare: 3 of 9 searches did not complete`
+    );
+  });
+
   it('flags a query that lost its gold hit entirely as a regression', () => {
     const baseline = report([queryRun('a', 1 / 3, 3)]);
     const variant = report([queryRun('a', 0, undefined)]);

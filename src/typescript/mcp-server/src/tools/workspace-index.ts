@@ -14,6 +14,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { DaemonClient } from './../clients/daemon-client.js';
+import { describeQdrantError } from './../clients/qdrant-error.js';
 import type { ProjectDetector } from './../utils/project-detector.js';
 import { getEffectiveCwd } from './../utils/request-context.js';
 import { startGitHookTimer } from './../telemetry/metrics.js';
@@ -518,6 +519,7 @@ async function handleIndexingStatus(
     // skipped entirely.
     let degradedReason: string | undefined;
     let qdrantPoints: number | undefined;
+    let vectorNote = '';
     if (probeQdrantPointCount && inFlight === 0 && done > 0) {
       try {
         const points = await probeQdrantPointCount(projectId);
@@ -533,8 +535,10 @@ async function handleIndexingStatus(
               `force is required, unchanged content hashes are otherwise skipped.`;
           }
         }
-      } catch {
-        // Vector-lane probe is advisory — keep the queue-based status if it fails.
+      } catch (error) {
+        // Vector-lane probe is advisory — keep the queue-based status if it fails,
+        // but "complete" must not pass for "searchable" when nobody could check.
+        vectorNote = ` · vector store not checked, search may not work: ${describeQdrantError(error)}`;
       }
     }
 
@@ -570,7 +574,7 @@ async function handleIndexingStatus(
       indexing,
       summary: degradedReason
         ? `DEGRADED: ${done} files indexed in SQLite but 0 vector points in Qdrant — semantic search is broken for this project (issue #299).`
-        : summary + coverageNote,
+        : summary + coverageNote + vectorNote,
       ...(qdrantPoints !== undefined ? { qdrant_points: qdrantPoints } : {}),
       ...coverageResponseFields(coverage),
       ...(degradedReason !== undefined ? { degraded: true, degraded_reason: degradedReason } : {}),

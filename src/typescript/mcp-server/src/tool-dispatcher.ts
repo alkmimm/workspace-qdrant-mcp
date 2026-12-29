@@ -319,18 +319,14 @@ async function routeToolInner(
       // lane. Count the canonical tenant's points in the `projects` collection —
       // the same lane semantic search reads — so a tenant re-key that emptied it
       // surfaces as `degraded` instead of a false `complete`. Only invoked when
-      // the queue already looks drained-and-non-empty; any failure resolves null.
+      // the queue already looks drained-and-non-empty; a failure is reported there.
       const probeQdrantPointCount = async (tenantId: string): Promise<number | null> => {
-        try {
-          const client = getQdrantClient({ url: qdrantUrl, apiKey: qdrantApiKey });
-          const res = await client.count(PROJECTS_COLLECTION, {
-            filter: { must: [{ key: 'tenant_id', match: { value: tenantId } }] },
-            exact: true,
-          });
-          return typeof res?.count === 'number' ? res.count : null;
-        } catch {
-          return null;
-        }
+        const client = getQdrantClient({ url: qdrantUrl, apiKey: qdrantApiKey });
+        const res = await client.count(PROJECTS_COLLECTION, {
+          filter: { must: [{ key: 'tenant_id', match: { value: tenantId } }] },
+          exact: true,
+        });
+        return typeof res?.count === 'number' ? res.count : null;
       };
       // Per-branch coverage: the queue can read "complete" while a branch's
       // content is missing from the index. Index counts + git tips.

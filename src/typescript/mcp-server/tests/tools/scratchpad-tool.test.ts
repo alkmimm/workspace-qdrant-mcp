@@ -59,8 +59,10 @@ let listPoints: Array<{ id: string; payload: Record<string, unknown> }> = [DEFAU
 let listNextPageOffset: unknown = null;
 /** count() result; undefined makes count() reject (best-effort `total` path). */
 let countResult: number | undefined = undefined;
-/** When true, the exact-content lookup rejects (Qdrant unreachable). */
+/** When true, every read rejects the way the real client does with Qdrant stopped. */
 let lookupFails = false;
+const unreachable = (): Promise<never> =>
+  Promise.reject(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
 
 vi.mock('@qdrant/js-client-rest', () => ({
   QdrantClient: vi.fn().mockImplementation(() => ({
@@ -68,10 +70,10 @@ vi.mock('@qdrant/js-client-rest', () => ({
       lastScrollFilter = req.filter;
       lastScrollRequest = req;
       const must = req.filter?.must ?? [];
+      if (lookupFails) return unreachable();
       // Existence pre-check (tenant + content) → 2 must entries. Echo a point
       // only when one of the matched values is a known-existing content.
       if (must.length >= 2) {
-        if (lookupFails) return Promise.reject(new Error('qdrant down'));
         const hit = must.some((c) => EXISTING_CONTENTS.has(c.match?.value as string));
         return Promise.resolve({ points: hit ? [DEFAULT_POINT] : [] });
       }
@@ -79,6 +81,7 @@ vi.mock('@qdrant/js-client-rest', () => ({
       return Promise.resolve({ points: listPoints, next_page_offset: listNextPageOffset });
     }),
     retrieve: vi.fn().mockImplementation((_coll: string, req: RetrieveReq) => {
+      if (lookupFails) return unreachable();
       const id = String(req.ids?.[0] ?? '');
       const payload = POINTS_BY_ID[id];
       return Promise.resolve(payload ? [{ id, payload }] : []);
@@ -262,6 +265,35 @@ describe('ScratchpadTool', () => {
     lookupFails = true;
     const res = await tool.execute({ action: 'delete', content: 'a note', projectId: 't1' });
     expect(res.success).toBe(true);
+  });
+
+  it.each(['delete', 'update'])('%s by id does not call an unread note missing', async (action) => {
+    lookupFails = true;
+
+    const res = await tool.execute({
+      action,
+      id: 'pt-1',
+      newContent: 'n',
+      projectId: 't1',
+    } as never);
+
+    expect(res.success).toBe(false);
+    expect(res.message).toBe(
+      'Could not read the scratchpad entry with point id "pt-1", so nothing was changed: ' +
+        'Qdrant is unreachable (connect ECONNREFUSED)'
+    );
+    expect(sm.enqueueUnified).not.toHaveBeenCalled();
+  });
+
+  it('list says why it failed', async () => {
+    lookupFails = true;
+
+    const res = await tool.execute({ action: 'list', projectId: 't1' });
+
+    expect(res).toMatchObject({
+      success: false,
+      message: 'Failed to list scratchpad entries: Qdrant is unreachable (connect ECONNREFUSED)',
+    });
   });
 
   it('an empty list keeps the unresolved-project caveat in summary mode', async () => {
