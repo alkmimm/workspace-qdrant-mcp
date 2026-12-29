@@ -1,6 +1,6 @@
 //! Shared Qdrant HTTP helpers for orphan detection and tenant introspection.
 //!
-//! Used by admin, library, project, and collections commands.
+//! Used by admin, library, project, collections, rules and scratchpad commands.
 
 use std::collections::{HashMap, HashSet};
 
@@ -258,6 +258,57 @@ pub async fn get_collection_point_count(
     }
 }
 
+/// The dense vector of the canonical collections, as the daemon creates them.
+const DENSE_VECTOR_NAME: &str = "dense";
+
+/// The points of `collection` closest in meaning to `embedding`, best first, or
+/// `None` when the collection does not exist yet.
+///
+/// The canonical collections hold only named vectors, so Qdrant answers 400 to a
+/// search that does not say which one it means.
+pub async fn search_dense(
+    client: &reqwest::Client,
+    base_url: &str,
+    collection: &str,
+    embedding: &[f32],
+    filter: Option<serde_json::Value>,
+    limit: usize,
+) -> Result<Option<Vec<serde_json::Value>>> {
+    let url = format!("{}/collections/{}/points/query", base_url, collection);
+    let mut body = serde_json::json!({
+        "query": embedding,
+        "using": DENSE_VECTOR_NAME,
+        "limit": limit,
+        "with_payload": true,
+    });
+    if let Some(filter) = filter {
+        body["filter"] = filter;
+    }
+
+    let response = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .context("Failed to search Qdrant")?;
+
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        anyhow::bail!("Qdrant search failed ({}): {}", status, text);
+    }
+
+    let json: serde_json::Value = response
+        .json()
+        .await
+        .context("Failed to parse Qdrant search response")?;
+    let points = json["result"]["points"].as_array().cloned();
+    Ok(Some(points.unwrap_or_default()))
+}
+
 /// Scroll a Qdrant collection and return all points with full payloads.
 ///
 /// Used by recover-state to reconstruct SQLite from Qdrant data.
@@ -332,7 +383,106 @@ pub async fn scroll_all_points(
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
+
+    /// Answers one request the way Qdrant does for a collection of named vectors
+    /// and hands back what was asked: the request line and the body.
+    fn qdrant_once(
+        missing_collection: bool,
+    ) -> (String, std::thread::JoinHandle<(String, serde_json::Value)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                let (name, value) = header.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut raw = vec![0; length];
+            reader.read_exact(&mut raw).unwrap();
+            let asked: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+
+            let (status, body) = if missing_collection {
+                (
+                    "404 Not Found",
+                    r#"{"status":{"error":"Not found: Collection `rules` doesn't exist!"}}"#,
+                )
+            } else if asked["using"] == "dense" {
+                (
+                    "200 OK",
+                    r#"{"result":{"points":[{"id":1,"score":0.9,"payload":{"label":"prefer-uv"}}]}}"#,
+                )
+            } else {
+                (
+                    "400 Bad Request",
+                    r#"{"status":{"error":"Wrong input: Not existing vector name error: "}}"#,
+                )
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            (request_line, asked)
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn search_dense_names_the_vector_and_returns_the_points() {
+        let (url, server) = qdrant_once(false);
+        let filter = serde_json::json!({ "must": [] });
+        let points = search_dense(
+            &reqwest::Client::new(),
+            &url,
+            "rules",
+            &[0.5, 0.25],
+            Some(filter.clone()),
+            3,
+        )
+        .await
+        .expect("a search that names its vector is not refused")
+        .expect("the collection exists");
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["label"], "prefer-uv");
+
+        let (request_line, asked) = server.join().unwrap();
+        assert_eq!(
+            request_line.trim(),
+            "POST /collections/rules/points/query HTTP/1.1"
+        );
+        assert_eq!(asked["query"], serde_json::json!([0.5, 0.25]));
+        assert_eq!(asked["filter"], filter);
+        assert_eq!(asked["limit"], 3);
+        assert_eq!(asked["with_payload"], true);
+    }
+
+    #[tokio::test]
+    async fn search_dense_tells_a_missing_collection_from_an_empty_result() {
+        let (url, server) = qdrant_once(true);
+        let found = search_dense(&reqwest::Client::new(), &url, "rules", &[0.5], None, 3)
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let (_, asked) = server.join().unwrap();
+        assert!(asked.get("filter").is_none());
+    }
 
     #[test]
     fn test_tenant_field_for_collection() {

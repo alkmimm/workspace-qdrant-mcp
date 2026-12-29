@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
 
@@ -16,27 +15,9 @@ use crate::output::ColumnHints;
 
 // ---- Qdrant REST helpers ----
 
-/// Get Qdrant URL from environment or default
-pub fn qdrant_url() -> String {
-    std::env::var("QDRANT_URL")
-        .unwrap_or_else(|_| wqm_common::constants::DEFAULT_QDRANT_URL.to_string())
-}
-
-/// Build a reqwest client with optional Qdrant API key header
-pub fn build_qdrant_client() -> Result<reqwest::Client> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if let Ok(key) = std::env::var("QDRANT_API_KEY") {
-        headers.insert(
-            "api-key",
-            reqwest::header::HeaderValue::from_str(&key).context("Invalid QDRANT_API_KEY value")?,
-        );
-    }
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("Failed to build HTTP client")
-}
+pub use crate::commands::qdrant_helpers::{
+    build_qdrant_http_client as build_qdrant_client, qdrant_base_url as qdrant_url,
+};
 
 // ---- Qdrant scroll response types ----
 

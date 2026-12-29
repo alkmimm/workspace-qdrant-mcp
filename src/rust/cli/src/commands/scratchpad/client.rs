@@ -1,25 +1,10 @@
 //! Qdrant HTTP client and tenant resolution helpers
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
-pub(super) fn qdrant_url() -> String {
-    crate::config::resolve_qdrant_url()
-}
-
-pub(super) fn build_qdrant_client() -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
-
-    if let Some(api_key) = crate::config::resolve_qdrant_api_key() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            "api-key",
-            reqwest::header::HeaderValue::from_str(&api_key).context("Invalid QDRANT_API_KEY")?,
-        );
-        builder = builder.default_headers(headers);
-    }
-
-    builder.build().context("Failed to create HTTP client")
-}
+pub(super) use crate::commands::qdrant_helpers::{
+    build_qdrant_http_client as build_qdrant_client, qdrant_base_url as qdrant_url,
+};
 
 pub(super) fn resolve_tenant_id(project: Option<&str>) -> Result<String> {
     match project {

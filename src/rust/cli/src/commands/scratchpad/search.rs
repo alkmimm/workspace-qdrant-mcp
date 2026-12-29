@@ -3,6 +3,7 @@
 use anyhow::Context;
 use anyhow::Result;
 
+use crate::commands::qdrant_helpers::search_dense;
 use crate::output;
 
 use super::client::{build_qdrant_client, qdrant_url, resolve_tenant_id};
@@ -58,45 +59,23 @@ async fn search_qdrant(
     project: Option<&str>,
     limit: usize,
 ) -> Result<Vec<serde_json::Value>> {
-    let client = build_qdrant_client()?;
-    let collection = wqm_common::constants::COLLECTION_SCRATCHPAD;
-    let url = format!("{}/collections/{}/points/search", qdrant_url(), collection);
-
-    let mut body = serde_json::json!({
-        "vector": embedding,
-        "limit": limit,
-        "with_payload": true,
-    });
-
+    let mut filter = None;
     if let Some(proj) = project {
         let tenant_id = resolve_tenant_id(Some(proj))?;
-        body["filter"] = serde_json::json!({
+        filter = Some(serde_json::json!({
             "must": [{ "key": "tenant_id", "match": { "value": tenant_id } }]
-        });
+        }));
     }
-
-    let response = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .context("Failed to search Qdrant")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if status.as_u16() == 404 {
-            return Ok(Vec::new());
-        }
-        anyhow::bail!("Qdrant search failed ({}): {}", status, text);
-    }
-
-    let json: serde_json::Value = response
-        .json()
-        .await
-        .context("Failed to parse search response")?;
-
-    Ok(json["result"].as_array().cloned().unwrap_or_default())
+    let found = search_dense(
+        &build_qdrant_client()?,
+        &qdrant_url(),
+        wqm_common::constants::COLLECTION_SCRATCHPAD,
+        embedding,
+        filter,
+        limit,
+    )
+    .await?;
+    Ok(found.unwrap_or_default())
 }
 
 /// Display search results as a table.
