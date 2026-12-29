@@ -329,6 +329,14 @@ describe('ScratchpadTool', () => {
     expect(res.entries?.[0]?.content_length).toBe(5000);
   });
 
+  it('list never cuts an emoji in half', async () => {
+    listPoints = [{ id: 'pt-emoji', payload: { content: `${'y'.repeat(199)}🚀 shipped` } }];
+
+    const res = await tool.execute({ action: 'list', projectId: 't1' });
+
+    expect(res.entries?.[0]?.preview).toBe('y'.repeat(199));
+  });
+
   it('default summary list of many large notes stays under the response budget (66k-chars regression)', async () => {
     listPoints = Array.from({ length: 30 }, (_, i) => ({
       id: `pt-${i}`,

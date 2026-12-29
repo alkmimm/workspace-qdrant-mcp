@@ -79,6 +79,7 @@ import type {
 import { getCollectionName, extractMetadata } from './retrieve-types.js';
 import { fragmentSliceHint } from '../common/fragment-hint.js';
 import { RETRIEVE_ARG_KEYS } from '../tool-definitions/retrieve.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /**
  * Pure helper: compute `bytes_out` / `bytes_in` for a retrieve result.
@@ -358,7 +359,7 @@ export class RetrieveTool {
       (filePath
         ? formatLocation(filePath, lineNumber)
         : filter
-          ? JSON.stringify(filter).slice(0, 500)
+          ? truncateChars(JSON.stringify(filter), 500)
           : `:${collection}`);
 
     // Log start. queryText carries documentId for by-id lookups, a

@@ -78,6 +78,18 @@ describe('finalizeResults — pipeline.rerank reports what happened', () => {
     expect(response.results.every((r) => typeof r.rerankScore === 'number')).toBe(true);
   });
 
+  it('never hands the reranker half an emoji', async () => {
+    process.env['WQM_SEARCH_RERANK'] = '1';
+    const rerank = vi.fn().mockResolvedValue({ success: false, results: [] });
+    const params = baseParams();
+    const long = { ...hit('C', 0.4, 'src/c.ts'), content: `${'c'.repeat(499)}🚀` };
+    await finalizeResults(qdrant, { rerank } as unknown as DaemonClient, {
+      ...params,
+      allResults: [...params.allResults, long],
+    });
+    expect(rerank.mock.calls[0]?.[0].documents[2]).toBe('c'.repeat(499));
+  });
+
   it("is 'off' when the deployment disables rerank", async () => {
     process.env['WQM_SEARCH_RERANK'] = '0';
     const daemon = { rerank: vi.fn() } as unknown as DaemonClient;

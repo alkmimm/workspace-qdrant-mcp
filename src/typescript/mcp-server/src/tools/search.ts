@@ -25,6 +25,7 @@ function stampTranslation(response: SearchResponse, outcome: TranslationOutcome)
 }
 import { recordTranslatedLegHits, recordTranslatedLegSkipped } from '../telemetry/metrics.js';
 import { logInfo } from '../utils/logger.js';
+import { truncateChars } from '../utils/truncate.js';
 import type { DaemonClient } from '../clients/daemon-client.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { SearchDbReader } from '../clients/search-db-reader.js';
@@ -537,8 +538,8 @@ export class SearchTool {
         // query it saved. Emitted here rather than folded into the earlier line
         // because the contribution is only known after fusion.
         logInfo('[translated-leg]', {
-          query: options.query.slice(0, 300),
-          translated: translation.query.slice(0, 300),
+          query: truncateChars(options.query, 300),
+          translated: truncateChars(translation.query, 300),
           hits_total: fusedResults.length,
           hits_translated_only: translatedOnly,
           hits_both_legs: bothLegs,

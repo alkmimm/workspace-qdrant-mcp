@@ -169,6 +169,11 @@ function escapeHtml(s) {
   })[c]);
 }
 
+/** The first `max` characters of `text`, never ending in half an emoji. */
+function clip(text, max) {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 function fmtTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -731,7 +736,7 @@ function renderRules(rules) {
   els.rulesBody.innerHTML = rules.map((r) => {
     const label = r.label || '';
     const content = r.content || '';
-    const short = content.length > 120 ? content.slice(0, 118) + '…' : content;
+    const short = content.length > 120 ? clip(content, 118) + '…' : content;
     return `<tr>
       <td><code>${escapeHtml(label)}</code></td>
       <td>${escapeHtml(r.title || '—')}</td>
@@ -873,7 +878,7 @@ function renderFailed(items, totalFailed) {
       : `${it.collection || '?'} · ${it.item_type || '?'} · ${it.op || '?'}`;
     const shortLabel = label.length > 64 ? '…' + label.slice(-62) : label;
     const err = it.error_message || '';
-    const shortErr = err.length > 90 ? err.slice(0, 88) + '…' : err;
+    const shortErr = err.length > 90 ? clip(err, 88) + '…' : err;
     return `<tr>
       <td><code title="${escapeHtml(label)}">${escapeHtml(shortLabel)}</code>
           <span class="sub">${escapeHtml(it.branch || '')}</span></td>
@@ -1864,7 +1869,7 @@ function pgHitsTable(tool, result) {
       const loc = r.location || (r.metadata && r.metadata.relative_path) || '';
       const score = r.rerankScore != null ? `r ${Number(r.rerankScore).toFixed(3)}`
         : (r.score != null ? Number(r.score).toFixed(3) : '');
-      const snip = String(r.content || '').replace(/\s+/g, ' ').slice(0, 160);
+      const snip = clip(String(r.content || '').replace(/\s+/g, ' '), 160);
       return `<tr><td><span class="path">${escapeHtml(loc)}</span></td><td class="num">${escapeHtml(score)}</td><td class="dim small">${escapeHtml(snip)}</td></tr>`;
     }).join('');
     return `<table class="data"><thead><tr><th>Location</th><th class="num">Score</th><th>Snippet</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -1873,7 +1878,7 @@ function pgHitsTable(tool, result) {
     if (!result.matches.length) return '<p class="dim small">0 matches.</p>';
     const rows = result.matches.slice(0, 40).map((m) => {
       const loc = `${m.file || m.relative_path || m.file_path || ''}:${m.line != null ? m.line : (m.line_number != null ? m.line_number : '')}`;
-      return `<tr><td><span class="path">${escapeHtml(loc)}</span></td><td class="dim small">${escapeHtml(String(m.content || '').slice(0, 200))}</td></tr>`;
+      return `<tr><td><span class="path">${escapeHtml(loc)}</span></td><td class="dim small">${escapeHtml(clip(String(m.content || ''), 200))}</td></tr>`;
     }).join('');
     return `<table class="data"><thead><tr><th>File:Line</th><th>Match</th></tr></thead><tbody>${rows}</tbody></table>`;
   }

@@ -46,6 +46,7 @@ import {
 import { expandGraphContext } from './search-graph-context.js';
 import { logDebug } from '../utils/logger.js';
 import { matchesPathInclude } from '../utils/path-glob.js';
+import { truncateChars } from '../utils/truncate.js';
 import {
   collapseResultBranchFields,
   concreteBranchFilter,
@@ -1187,7 +1188,7 @@ async function rerankResults(
   if (results.length <= 1) return { results, outcome: 'skipped' };
   const poolSize = Math.min(results.length, Math.max(limit, RERANK_POOL));
   const pool = results.slice(0, poolSize);
-  const documents = pool.map((r) => (r.content ?? '').slice(0, RERANK_DOCUMENT_CHARS));
+  const documents = pool.map((r) => truncateChars(r.content ?? '', RERANK_DOCUMENT_CHARS));
   try {
     const resp = await daemonClient.rerank({ query, documents });
     if (!resp.success || resp.results.length === 0) return { results, outcome: 'failed' };

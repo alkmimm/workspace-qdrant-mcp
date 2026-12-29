@@ -18,6 +18,7 @@ import type { QueryTranslator } from '../clients/query-translator.js';
 import { recordQueryLanguage, recordTranslationOutcome } from '../telemetry/metrics.js';
 import { logDebug, logInfo } from '../utils/logger.js';
 import { classifyQueryLanguage } from '../utils/query-language.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /** Env var that turns the translated leg on. Anything but "1" leaves it off. */
 export const QUERY_TRANSLATE_ENV = 'WQM_QUERY_TRANSLATE';
@@ -85,8 +86,8 @@ export async function resolveTranslatedQuery(
       verdict: verdict.isLikelyNonEnglish ? 'non_english' : 'english',
       reason,
       actor: isBenchmark ? 'benchmark' : (actor ?? 'other'),
-      query: query.slice(0, 300),
-      ...(translated !== undefined ? { translated: translated.slice(0, 300) } : {}),
+      query: truncateChars(query, 300),
+      ...(translated !== undefined ? { translated: truncateChars(translated, 300) } : {}),
       ...(elapsedMs !== undefined ? { translate_ms: elapsedMs } : {}),
       signal: verdict.reason,
     });

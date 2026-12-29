@@ -66,6 +66,12 @@ describe('shapeGrepMatches', () => {
     expect(shaped.hitsTruncated).toBe(1);
   });
 
+  it('never cuts an emoji in half, and counts what it really cut', () => {
+    const line = `${'x'.repeat(9)}🚀end`;
+    const shaped = shapeGrepMatches([match({ content: line })], { maxBytesPerLine: 10 });
+    expect(shaped.matches[0]!.content).toBe(`${'x'.repeat(9)}…[+5 chars]`);
+  });
+
   it('caps context lines too and counts the match once', () => {
     const long = 'y'.repeat(2000);
     const shaped = shapeGrepMatches(

@@ -16,6 +16,7 @@ import type { DaemonClient } from '../../src/clients/daemon-client.js';
 import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
 import { GrepTool } from '../../src/tools/grep.js';
 import { ListFilesTool } from '../../src/tools/list-files/index.js';
+import { RetrieveTool } from '../../src/tools/retrieve.js';
 import { searchExact } from '../../src/tools/search-exact.js';
 import { logSearchEventPre } from '../../src/tools/search-helpers.js';
 import { currentMcpClient, runAsMcpClient } from '../../src/utils/mcp-client.js';
@@ -92,6 +93,15 @@ describe('search_events.filters — the client', () => {
     expect(filters['path_glob']).toHaveLength(200);
   });
 
+  it('never cuts an emoji in half', () => {
+    const filters = filtersOf(
+      logged({ path_glob: `${'g'.repeat(199)}🚀` }, `${'c'.repeat(63)}🚀`)
+    ) as Row;
+
+    expect(filters['client']).toBe('c'.repeat(63));
+    expect(filters['path_glob']).toBe('g'.repeat(199));
+  });
+
   it('keeps concurrent calls from different clients apart', async () => {
     const seen = await Promise.all(
       ['a', 'b'].map((name) =>
@@ -140,6 +150,22 @@ describe('search_events.filters — what each read narrowed by', () => {
     await new GrepTool(daemon, {} as ProjectDetector).grep({ pattern: 'a', scope: 'all' });
 
     expect(filtersOf(rows[0])).toEqual({ scope: 'all' });
+  });
+
+  it('grep and retrieve never cut an emoji of the query they record in half', async () => {
+    const { daemon, rows } = recordingDaemon(noMatches);
+    const detector = {} as ProjectDetector;
+    await new GrepTool(daemon, detector).grep({ pattern: `${'p'.repeat(499)}🚀`, scope: 'all' });
+    // A refused call records its filter without reaching Qdrant.
+    await new RetrieveTool({ qdrantUrl: 'http://localhost:6333' }, detector, daemon).retrieve({
+      filter: { k: `${'f'.repeat(493)}🚀` },
+      unknownArgs: ['x'],
+    });
+
+    expect(rows.map((row) => row['query_text'])).toEqual([
+      'p'.repeat(499),
+      `{"k":"${'f'.repeat(493)}`,
+    ]);
   });
 
   it('exact search records its path filters', async () => {

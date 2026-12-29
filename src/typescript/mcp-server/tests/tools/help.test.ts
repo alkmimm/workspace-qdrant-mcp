@@ -108,5 +108,7 @@ describe('handleHelp', () => {
     // no unbounded reflection of caller input into model-visible text.
     expect(result.hint!.length).toBeLessThan(200);
     expect(result.hint).not.toContain('\n');
+    // Never half an emoji either.
+    expect(handleHelp({ topic: `${'t'.repeat(63)}🚀` }).hint).toContain(`"${'t'.repeat(63)}"`);
   });
 });

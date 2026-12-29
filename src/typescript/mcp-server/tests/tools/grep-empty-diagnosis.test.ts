@@ -313,6 +313,10 @@ describe('grep empty-diagnosis message helpers', () => {
     expect(msg).toContain('caseSensitive:false');
     // Probe-cap marker parity with the other helpers.
     expect(caseSensitivityMessage({ count: 50 }, 'x')).toContain('50+');
+    const emojiAtTheCap = { file: 'a.ts', content: `${'y'.repeat(119)}🚀` };
+    expect(caseSensitivityMessage({ count: 1, sample: emojiAtTheCap }, 'x')).toContain(
+      `${'y'.repeat(119)}…`
+    );
   });
 
   it('indexLagCaveat names the concrete backlog when indexing is in flight', () => {

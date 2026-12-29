@@ -29,6 +29,7 @@
 import { FIELD_CONTENT } from '../common/native-bridge.js';
 import { firstFragmentSliceHint } from '../common/fragment-hint.js';
 import { TEXT_BODY_KEYS, stripServedNoise } from '../common/payload-noise.js';
+import { truncateChars } from '../utils/truncate.js';
 import { applyByteBudget } from './response-budget.js';
 import type {
   ParentContext,
@@ -190,7 +191,7 @@ function truncateText(text: string, cap: number, reference: string): string {
   if (text.length <= cap) return text;
   const marker = ` ... [truncated at ${cap} chars; full chunk via ${reference}]`;
   const keep = Math.max(0, cap - marker.length);
-  return text.slice(0, keep) + marker;
+  return truncateChars(text, keep) + marker;
 }
 
 /** Strip the metadata an agent never reads from a served hit: duplicated text

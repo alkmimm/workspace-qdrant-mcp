@@ -8,6 +8,7 @@
 import type { DaemonClient } from './daemon-client.js';
 import { currentSessionId, effectivenessTracker } from './effectiveness-signals.js';
 import { currentMcpClient } from '../utils/mcp-client.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /** Ops that carry a user query and participate in effectiveness tracking.
  *  All three get followup lineage via parent_event_id; the stored `op` is
@@ -68,7 +69,7 @@ function encodeFilters(filters: SearchEventFilters | undefined): string | undefi
   const encoded: SearchEventFilters = {};
   for (const [key, value] of Object.entries({ ...filters, client: currentMcpClient() })) {
     if (value === undefined) continue;
-    encoded[key] = typeof value === 'string' ? value.slice(0, MAX_FILTER_VALUE_CHARS) : value;
+    encoded[key] = typeof value === 'string' ? truncateChars(value, MAX_FILTER_VALUE_CHARS) : value;
   }
   return Object.keys(encoded).length > 0 ? JSON.stringify(encoded) : undefined;
 }

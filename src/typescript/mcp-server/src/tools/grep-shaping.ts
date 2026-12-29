@@ -19,6 +19,7 @@
 
 import type { GrepMatch } from './grep.js';
 import { DEFAULT_MAX_RESPONSE_BYTES } from './search-types.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /** Per-line cap for grep match content/context (chars). Grep is line-scoped,
  *  so 500 chars comfortably fits real code lines while bounding
@@ -49,7 +50,8 @@ function capLine(line: string, cap: number): string {
   if (line.length <= cap) return line;
   // Compact marker — grep output is line-dense, so tell the agent how much
   // was cut without repeating a full retrieve() call per line.
-  return `${line.slice(0, cap)}…[+${line.length - cap} chars]`;
+  const kept = truncateChars(line, cap);
+  return `${kept}…[+${line.length - kept.length} chars]`;
 }
 
 /** Payload cost of one match: content + context lines (what bytes_out counts). */
