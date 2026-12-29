@@ -27,7 +27,8 @@ pub async fn execute(project: &str, statuses: &[&str], dry_run: bool, yes: bool)
         .await?
         .into_inner();
 
-    let tid_short = &response.tenant_id[..response.tenant_id.len().min(12)];
+    // The tenant of a library is the name the user gave it, not a hash.
+    let tid_short = output::truncate(&response.tenant_id, 15);
 
     if response.count == 0 {
         output::success(format!(

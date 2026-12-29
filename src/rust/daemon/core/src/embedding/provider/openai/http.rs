@@ -8,7 +8,7 @@ use secrecy::ExposeSecret;
 use crate::embedding::types::EmbeddingError;
 
 use super::types::{OpenAiEmbeddingRequest, OpenAiEmbeddingResponse};
-use super::utils::{parse_retry_after_secs, reorder_by_index};
+use super::utils::{parse_retry_after_secs, reorder_by_index, truncate_chars};
 use super::OpenAiCompatibleProvider;
 
 /// Maximum streak of 429/503 responses before `embed()` surfaces
@@ -90,13 +90,8 @@ pub(super) async fn embed_chunk(
     }
 
     let body = response.text().await.unwrap_or_default();
-    let truncated = if body.len() > 256 {
-        &body[..256]
-    } else {
-        &body
-    };
     Err(EmbeddingError::RemoteError {
         status_code: status.as_u16(),
-        message: truncated.to_string(),
+        message: truncate_chars(&body, 256).to_string(),
     })
 }

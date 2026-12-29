@@ -36,11 +36,6 @@ fn build_search_row(payload: &serde_json::Value) -> LibrarySearchRow {
         .get("content")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let preview = if content.len() > 120 {
-        format!("{}...", &content[..117])
-    } else {
-        content.to_string()
-    };
     LibrarySearchRow {
         library: payload
             .get("library_name")
@@ -52,7 +47,7 @@ fn build_search_row(payload: &serde_json::Value) -> LibrarySearchRow {
             .and_then(|v| v.as_str())
             .unwrap_or("-")
             .to_string(),
-        content: preview,
+        content: output::truncate(content, 120),
     }
 }
 
@@ -159,4 +154,17 @@ pub async fn search_library(query: &str, library: Option<String>, limit: usize) 
     output::summary(output::summary_line(count, count, "results"));
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_survives_a_cut_inside_a_letter() {
+        // Byte 117 falls in the middle of the "ç".
+        let content = format!("{}ção do pedido", "a".repeat(116));
+        let row = build_search_row(&serde_json::json!({ "content": content }));
+        assert_eq!(row.content, format!("{}...", "a".repeat(116)));
+    }
 }

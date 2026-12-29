@@ -18,7 +18,7 @@ use crate::output::{self};
 
 use super::perf_data::{
     apply_sort, fmt_thousands, fmt_thousands_f, format_avg_cell, parse_group_by, parse_sort,
-    truncate_key, GroupStats, SortSpec,
+    GroupStats, SortSpec,
 };
 use super::perf_queries::{
     build_tenant_name_map, dimension_label, query_grouped_stats, query_queue_depth,
@@ -198,7 +198,7 @@ fn dispatch_output(
 
 fn stats_to_row(s: &GroupStats) -> PerfRow {
     PerfRow {
-        group: truncate_key(&s.group_key, 30),
+        group: output::truncate(&s.group_key, 30),
         count: fmt_thousands(s.count),
         avg_ms: format_avg_cell(s.avg_ms, s.std_err, s.count),
         p50_ms: fmt_thousands_f(s.p50_ms),
