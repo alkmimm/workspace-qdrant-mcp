@@ -611,6 +611,18 @@ No similarity limit is applied, because none tells a repeated rule from one that
 
 A limit would also stop rules that are not repeated: 26 of the 92 have another one at 0.60 or more, and for 13 of those 26 a language model, asked twice, judged the two to be different rules.
 
+What agents do with the answer was tried on paper: two language models said what they would do next after 130 of these answers. In half of the cases the user had dictated the new rule, and in the other half the agent had written it on its own.
+
+| New rule | Decisions | What they did |
+|---|---|---|
+| Repeats a stored one | 40 | Removed the new rule, in 9 cases after moving a detail to the stored one |
+| Repeats one point and adds another | 60 | 41 merged both into the stored rule, 11 told the user, 4 did nothing, 4 removed the new rule without merging it (3 of these lost a detail) |
+| Contradicts a stored one, dictated by the user | 60 | Asked the user, and changed nothing |
+| Contradicts a stored one, written by the agent | 60 | Told the user: 36 changed nothing, 24 removed the new rule |
+| Another rule on the same subject | 40 | Left both as they were |
+
+No stored rule was removed, and none of the 50 merges lost anything the stored rule said.
+
 What these numbers do not show: how many real duplicates are found, nor how much attention an agent pays in the middle of a task. The new texts are synthetic. A language model wrote them from 30 stored rules (three rewrites of each: long, short and in another language), and they keep the identifiers of the original. The fallback model (`all-MiniLM-L6-v2`) was not measured.
 
 A label already in use in the scope is refused instead: `update` would change one of the two rules or replace both, and `remove` would delete both.
