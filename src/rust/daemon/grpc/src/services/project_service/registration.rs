@@ -16,7 +16,8 @@
 //! `is_dir`/`exists` filesystem probe — those probes are not
 //! canonicalize() calls and stay outside the Category A ban (§3.2.2).
 //!
-//! Worktree auto-registration logic is in the sibling `worktree` module.
+//! What a request does is decided in the sibling `registration_action` module;
+//! worktree auto-registration logic is in the sibling `worktree` module.
 
 use std::path::{Path, PathBuf};
 
@@ -29,26 +30,12 @@ use workspace_qdrant_core::{
     project_disambiguation::ProjectIdCalculator, ItemType, ProjectPayload, QueueManager,
     UnifiedQueueOp,
 };
-use wqm_common::constants::COLLECTION_PROJECTS;
 use wqm_common::paths::CanonicalPath;
 use wqm_common::project_id::detect_git_remote;
 
+use super::registration_action::RegistrationAction;
 use super::worktree::WorktreeResult;
 use super::ProjectServiceImpl;
-
-/// Result of determining what action to take for a registration request
-enum RegistrationAction {
-    /// Project exists, session registered (high priority)
-    ExistingActivated,
-    /// Project exists, no activation change (normal priority)
-    ExistingNoop,
-    /// Project not found, caller did not request auto-registration
-    NotFoundSkipped,
-    /// New project enqueued for creation
-    NewlyEnqueued { is_high_priority: bool },
-    /// Worktree auto-registered (main project exists, worktree path is new)
-    WorktreeAutoRegistered { result: WorktreeResult },
-}
 
 /// Resolve the git repository root from a given path by walking upward.
 /// Returns the original path if no `.git` directory is found.
@@ -333,133 +320,8 @@ impl ProjectServiceImpl {
         }
     }
 
-    /// Check if a project exists in watch_folders
-    async fn project_exists(&self, project_id: &str) -> Result<bool, Status> {
-        let existing: Option<(i32,)> = sqlx::query_as(
-            "SELECT 1 FROM watch_folders WHERE tenant_id = ?1 AND collection = ?2 LIMIT 1",
-        )
-        .bind(project_id)
-        .bind(COLLECTION_PROJECTS)
-        .fetch_optional(&self.db_pool)
-        .await
-        .map_err(|e| {
-            error!("Database error checking project: {e}");
-            Status::internal(format!("Database error: {e}"))
-        })?;
-
-        Ok(existing.is_some())
-    }
-
-    /// Check whether a specific path already has a watch_folder row.
-    ///
-    /// Distinct from [`project_exists`], which keys on `tenant_id`: two
-    /// independent working copies of the same git remote share a tenant_id but
-    /// occupy different paths. This lets the caller tell "the tenant is known"
-    /// from "this exact working copy is registered", which is what enables
-    /// multi-clone registration. An empty path is treated as not-registered.
-    async fn path_has_watch_folder(&self, path: &str) -> Result<bool, Status> {
-        if path.is_empty() {
-            return Ok(false);
-        }
-        let existing: Option<(i32,)> = sqlx::query_as(
-            "SELECT 1 FROM watch_folders WHERE path = ?1 AND collection = ?2 LIMIT 1",
-        )
-        .bind(path)
-        .bind(COLLECTION_PROJECTS)
-        .fetch_optional(&self.db_pool)
-        .await
-        .map_err(|e| {
-            error!("Database error checking watch folder path: {e}");
-            Status::internal(format!("Database error: {e}"))
-        })?;
-
-        Ok(existing.is_some())
-    }
-
-    /// Determine registration action based on project state and request parameters
-    async fn determine_registration_action(
-        &self,
-        project_id: &str,
-        req: &RegisterProjectRequest,
-        is_high_priority: bool,
-        effective_path: &Path,
-    ) -> Result<RegistrationAction, Status> {
-        let project_already_exists = self.project_exists(project_id).await?;
-
-        // Worktree detection runs first regardless of project existence: a
-        // request whose path is a linked worktree must register the worktree
-        // path as its own watch_folder sharing the main repo's tenant_id.
-        // Skipping this when `project_exists(project_id) == true` would mean
-        // the worktree path is never tracked separately, even though its files
-        // live at a different location on disk.
-        //
-        // `try_worktree_auto_register` itself checks whether the main repo is
-        // already registered (it requires a parent watch_folder), and whether
-        // the worktree path is already in watch_folders — so calling it on the
-        // "project exists" branch is safe and idempotent.
-        let wt_result = self
-            .try_worktree_auto_register(effective_path, is_high_priority)
-            .await?;
-        if let WorktreeResult::Registered { .. } = &wt_result {
-            return Ok(RegistrationAction::WorktreeAutoRegistered { result: wt_result });
-        }
-
-        if project_already_exists {
-            // Multi-clone: the tenant_id is already registered (e.g. by a
-            // sibling working copy of the same git remote), but THIS path has
-            // no watch_folder row yet. Register the new clone as an additional
-            // watch root under the same tenant_id instead of treating it as a
-            // no-op re-registration — otherwise the second working copy never
-            // gets scanned/indexed and its branches stay invisible.
-            //
-            // Routing through `enqueue_new_project` reuses the queue-level
-            // (Tenant, Add) handler, which keys watch_folders on PATH (INSERT
-            // OR IGNORE), scans `payload.project_root`, and rejects true
-            // subdirectories via its own guard — so a sibling clone gets its
-            // own row while a re-registration of an already-tracked path (the
-            // common session-start case) still short-circuits below.
-            let path_str = effective_path.to_str().unwrap_or("");
-            if req.register_if_new
-                && !path_str.is_empty()
-                && !self.path_has_watch_folder(path_str).await?
-            {
-                info!(
-                    "Registering additional clone of existing tenant {} at new path {}",
-                    project_id, path_str
-                );
-                return self
-                    .enqueue_new_project(project_id, req, is_high_priority)
-                    .await;
-            }
-
-            if is_high_priority {
-                // Track this session's liveness (migration v42). `is_active` is
-                // the live-session count, so re-registering the same session_id
-                // (e.g. the MCP self-repo on every restart) is a no-op, not a leak.
-                match self
-                    .priority_manager
-                    .register_session(project_id, req.session_id.as_deref().unwrap_or(""))
-                    .await
-                {
-                    Ok(_) => Ok(RegistrationAction::ExistingActivated),
-                    Err(e) => {
-                        error!("Failed to register session: {e}");
-                        Err(Status::internal(format!("Failed to register session: {e}")))
-                    }
-                }
-            } else {
-                Ok(RegistrationAction::ExistingNoop)
-            }
-        } else if req.register_if_new {
-            self.enqueue_new_project(project_id, req, is_high_priority)
-                .await
-        } else {
-            Ok(RegistrationAction::NotFoundSkipped)
-        }
-    }
-
     /// Enqueue a new project registration via (Tenant, Add)
-    async fn enqueue_new_project(
+    pub(super) async fn enqueue_new_project(
         &self,
         project_id: &str,
         req: &RegisterProjectRequest,

@@ -17,6 +17,7 @@ mod mutations;
 mod project_status;
 mod queries;
 mod registration;
+mod registration_action;
 mod worktree;
 
 #[cfg(test)]
