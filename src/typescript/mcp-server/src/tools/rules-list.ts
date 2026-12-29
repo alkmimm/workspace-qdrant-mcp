@@ -27,7 +27,7 @@ import { applyByteBudget } from './response-budget.js';
 const RULES_LIST_PREVIEW_CHARS = 120;
 
 /** Build Qdrant filter for list query based on scope. */
-function buildListFilter(
+export function buildListFilter(
   scope: RuleScope,
   projectId?: string,
   includeGlobal = false
@@ -59,7 +59,7 @@ function buildListFilter(
 }
 
 /** Map a Qdrant point payload to a Rule object. */
-function pointToRule(point: {
+export function pointToRule(point: {
   id: string | number;
   payload?: Record<string, unknown> | null;
 }): Rule {
@@ -155,7 +155,7 @@ const RULES_SCROLL_DEADLINE_MS = 2500;
  * rejection; a rejection BEFORE the deadline still rejects the race, so the
  * caller's catch (its existing error→mirror path) handles a genuine failure.
  */
-function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | null> {
+export function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), ms);

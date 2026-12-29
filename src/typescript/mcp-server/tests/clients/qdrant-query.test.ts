@@ -46,7 +46,7 @@ describe('queryPoints', () => {
   it('uses legacy search only when query is unavailable', async () => {
     const search = vi.fn().mockResolvedValue([{ id: 1, score: 1 }]);
     const client = { search } as unknown as QdrantClient;
-    const request = { vector: [0.1], limit: 1 };
+    const request = { vector: { name: 'dense', vector: [0.1] }, limit: 1 };
     await queryPoints(client, 'rules', request);
     expect(search).toHaveBeenCalledWith('rules', request);
   });

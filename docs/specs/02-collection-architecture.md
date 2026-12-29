@@ -596,9 +596,26 @@ When `includeLibraries=true` or multiple collections are searched, each collecti
 
 When the daemon is unavailable, the system falls back to text matching (Qdrant scroll + substring match). Fallback results receive a fixed score of `0.5` and are not subject to scoreThreshold filtering.
 
-#### Rules Duplication Detection
+#### Similar Rules on Add
 
-The `rules` tool uses a separate threshold (`duplicationThreshold`, default `0.7`) for detecting similar existing rules when adding new ones. This is independent of the search scoreThreshold and operates directly on cosine similarity from the `all-MiniLM-L6-v2` model.
+`rules` with `action: "add"` returns `closest_rules`: the three stored rules nearest in meaning to the new one, nearest first and whole. They come from the rules the new one will be loaded with: the project's own plus the global ones, or only the global ones when the new rule is global. The rule is saved either way, and the caller judges whether one of them repeats or contradicts it. `[]` means that there was none to compare with. When the check did not run (the daemon or Qdrant is down, or gave no answer in 5 seconds), the field is absent and `hint` says why.
+
+No similarity limit is applied, because none tells a repeated rule from one that says the opposite. Measured on 2026-12-29 with `nomic-ai/CodeRankEmbed` on a store of 92 rules, as the similarity between a new text and the stored rule it was written from. Each new text was ranked among the 23 to 73 rules it would be loaded with:
+
+| New text | Cases | Stored rule among the 3 nearest | Nearest | Cosine ≥ 0.70 | Cosine ≥ 0.60 |
+|---|---|---|---|---|---|
+| The same rule in other words | 90 | 90 | 88 | 41 | 66 |
+| A rule that repeats one point and adds another | 30 | 29 | 29 | 2 | 10 |
+| A rule that says the opposite | 30 | 30 | 30 | 9 | 20 |
+| Another rule on the same subject | 30 | 19 | 15 | 0 | 1 |
+
+A limit would also stop rules that are not repeated: 26 of the 92 have another one at 0.60 or more, and for 13 of those 26 a language model, asked twice, judged the two to be different rules.
+
+What these numbers do not show: how many real duplicates are found, nor how much attention an agent pays in the middle of a task. The new texts are synthetic. A language model wrote them from 30 stored rules (three rewrites of each: long, short and in another language), and they keep the identifiers of the original. The fallback model (`all-MiniLM-L6-v2`) was not measured.
+
+A label already in use in the scope is refused instead: `update` would change one of the two rules or replace both, and `remove` would delete both.
+
+Neither check sees a rule that is still in the queue. Both belong to the MCP tool: `wqm rules add` does not run them, and the project rules it writes are not seen by them, by `list` or by any session, because it stores their scope as `project:<id>`.
 
 #### Default Value Rationale
 

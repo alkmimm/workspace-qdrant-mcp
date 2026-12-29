@@ -2,10 +2,10 @@
   "_note": [
     "Behavioral-rules seed/template for workspace-qdrant-mcp — full recovery artifact (clean intended state).",
     "Rules live in the daemon's `rules` Qdrant collection (host-bind state/qdrant/storage), NOT in git — a volume loss, `state/` wipe, or tenant change wipes them. This file is the versioned source of truth to RE-APPLY them.",
-    "Two scopes: GLOBAL rules apply to every project; PROJECT rules bind to a tenant_id (resolved from cwd). The default `rules action=list` is project-scoped — run `rules action=list scope=global` to see the global set.",
+    "Two scopes: GLOBAL rules apply to every project; PROJECT rules bind to a tenant_id (resolved from cwd). `rules action=list` shows the project's rules and the global ones; scope=global shows only the global set.",
     "Re-apply GLOBAL: for each entry in `global`, call MCP `rules` action=add with scope=global.",
     "Re-apply PROJECT: for each entry in `project`, call MCP `rules` action=add with scope=project AND your repo cwd.",
-    "WARNING: use action=add on a CLEAN collection. `rules action=update` does NOT edit in place — it creates a duplicate. And `remove` cannot disambiguate two rules sharing (label, scope, projectId). To change a rule, remove it then add it (on a clean key).",
+    "action=add refuses a label already in use in its scope, and the server seeds some default rules when it starts: apply those entries with action=update, which edits the stored rule in place (pass title and priority too). action=remove deletes every rule with that label in the scope.",
     "Keep this file in sync whenever a rule is added/changed. Last synced: 2026-05-29 (priorities set; scope-project merged into search-first; mcp-pass-cwd promoted to global)."
   ],
   "global": [

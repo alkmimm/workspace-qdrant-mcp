@@ -223,7 +223,9 @@ export async function persistAddRule(
     success: true,
     action: 'add',
     label,
-    message: 'Rule queued for processing',
+    message:
+      'Rule queued for processing. It is not stored yet: wait until action "list" shows it ' +
+      'before you update or remove it.',
     fallback_mode: 'unified_queue',
     queue_id: queueResult.queueId,
   };
@@ -293,6 +295,28 @@ function storedRuleFields(payload: Record<string, unknown>): Omit<StoredRule, 'd
   };
 }
 
+/** The point holding the rule with this label+scope+tenant, or null. Throws on Qdrant errors. */
+export async function findRulePointByLabel(
+  qdrantClient: QdrantClient,
+  label: string,
+  scope: RuleScope,
+  resolvedProjectId: string | undefined
+): Promise<{ id: string | number; payload?: Record<string, unknown> | null } | null> {
+  const must: Record<string, unknown>[] = [
+    { key: 'label', match: { value: label } },
+    { key: 'scope', match: { value: scope } },
+  ];
+  if (scope === 'project' && resolvedProjectId) {
+    must.push({ key: FIELD_PROJECT_ID, match: { value: resolvedProjectId } });
+  }
+  const result = await qdrantClient.scroll(RULES_COLLECTION, {
+    filter: { must },
+    limit: 1,
+    with_payload: true,
+  });
+  return result.points?.[0] ?? null;
+}
+
 /**
  * Resolve a stored rule from its label+scope+tenant.
  *
@@ -314,19 +338,7 @@ export async function findRuleByLabel(
   scope: RuleScope,
   resolvedProjectId: string | undefined
 ): Promise<StoredRule | null> {
-  const must: Record<string, unknown>[] = [
-    { key: 'label', match: { value: label } },
-    { key: 'scope', match: { value: scope } },
-  ];
-  if (scope === 'project' && resolvedProjectId) {
-    must.push({ key: FIELD_PROJECT_ID, match: { value: resolvedProjectId } });
-  }
-  const result = await qdrantClient.scroll(RULES_COLLECTION, {
-    filter: { must },
-    limit: 1,
-    with_payload: true,
-  });
-  const first = result.points?.[0];
+  const first = await findRulePointByLabel(qdrantClient, label, scope, resolvedProjectId);
   if (!first) return null;
   const payload: Record<string, unknown> = first.payload ?? {};
   const docId = payload['document_id'];

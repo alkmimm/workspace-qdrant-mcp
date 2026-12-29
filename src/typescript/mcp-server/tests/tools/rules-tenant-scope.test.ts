@@ -7,15 +7,15 @@
  * delete/update by (label, tenant_id), but the TypeScript client
  * still had to surface the correct tenant_id:
  *
- * 1. `findSimilarRules` searched the entire RULES_COLLECTION, so a
- *    project A add was rejected as a duplicate of a project B rule.
+ * 1. `add` looked at the entire RULES_COLLECTION, so a project A add was
+ *    rejected because of a project B rule (covered in rules-add-checks.test.ts).
  * 2. `persistUpdateRule` hardcoded TENANT_GLOBAL, so project-scope
  *    updates landed in the wrong tenant on the daemon side.
  * 3. `removeRule` did not accept scope/projectId, so the queued
  *    payload had no tenant — the daemon then defaulted to global.
  */
 
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { RulesTool } from '../../src/tools/rules.js';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
 import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
@@ -24,45 +24,8 @@ import { TENANT_GLOBAL } from '../../src/constants/tenants.js';
 
 const PROJECT_A = 'project-a';
 
-let qdrantSearchCalls: Array<{ collection: string; request: Record<string, unknown> }> = [];
-
-/** Recursively find a `{ key: "project_id", match: { value } }` clause
- * anywhere in a Qdrant filter tree. Returns the value or `undefined`. */
-function findProjectIdMatch(node: unknown): unknown {
-  if (!node || typeof node !== 'object') return undefined;
-  const obj = node as Record<string, unknown>;
-  if (obj.key === 'project_id' && obj.match && typeof obj.match === 'object') {
-    return (obj.match as Record<string, unknown>).value;
-  }
-  for (const v of Object.values(obj)) {
-    if (Array.isArray(v)) {
-      for (const item of v) {
-        const found = findProjectIdMatch(item);
-        if (found !== undefined) return found;
-      }
-    } else if (v && typeof v === 'object') {
-      const found = findProjectIdMatch(v);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
-}
-
 vi.mock('@qdrant/js-client-rest', () => ({
   QdrantClient: vi.fn().mockImplementation(() => ({
-    search: vi.fn((collection: string, request: Record<string, unknown>) => {
-      qdrantSearchCalls.push({ collection, request });
-      // Scoped (project_id in filter tree) → no foreign-tenant hit.
-      const scoped = findProjectIdMatch(request.filter) !== undefined;
-      if (scoped) return Promise.resolve([]);
-      return Promise.resolve([
-        {
-          id: 'rule-from-project-b',
-          score: 0.95,
-          payload: { label: 'prefer-uv', content: 'foreign rule' },
-        },
-      ]);
-    }),
     // Return a stable UUID-shaped point so update's label→id lookup
     // succeeds and lets the test inspect the tenant routing on the
     // resulting ingestText call.
@@ -110,34 +73,7 @@ function makeTool(detector: ProjectDetector, daemon: DaemonClient, state: Sqlite
   return new RulesTool({ qdrantUrl: 'http://localhost:6333' }, daemon, state, detector);
 }
 
-beforeEach(() => {
-  qdrantSearchCalls = [];
-});
-
 describe('Rules — F-015 same-label across projects is correctly scoped', () => {
-  it('scopes duplicate detection to the active project so cross-project labels do not collide', async () => {
-    const daemon = makeDaemon();
-    const state = makeState();
-    const detector = makeDetector(PROJECT_A);
-    const tool = makeTool(detector, daemon, state);
-
-    const response = await tool.execute({
-      action: 'add',
-      label: 'prefer-uv',
-      content: 'use uv in project A',
-      scope: 'project',
-      projectId: PROJECT_A,
-    });
-
-    // Project A's add MUST succeed even though project B has a rule
-    // with the same label. The mock returns no hits when the filter
-    // tree contains a project_id match clause.
-    expect(response.success).toBe(true);
-    expect(qdrantSearchCalls).toHaveLength(1);
-    const projectIdInFilter = findProjectIdMatch(qdrantSearchCalls[0].request.filter);
-    expect(projectIdInFilter).toBe(PROJECT_A);
-  });
-
   it('passes project tenant_id to daemon on update so the right rule is updated', async () => {
     const daemon = makeDaemon();
     const state = makeState();

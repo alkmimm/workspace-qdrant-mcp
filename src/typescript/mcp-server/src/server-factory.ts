@@ -47,7 +47,6 @@ function createTools(
   daemonClient: DaemonClient,
   stateManager: SqliteStateManager,
   projectDetector: ProjectDetector,
-  config: ServerConfig,
   searchDbReader: SearchDbReader
 ): Pick<
   ServerComponents,
@@ -72,13 +71,7 @@ function createTools(
     daemonClient,
     stateManager
   );
-  const rulesConfig: { qdrantUrl: string; qdrantApiKey?: string; duplicationThreshold?: number } = {
-    ...qdrantConfig,
-  };
-  if (config.rules?.duplicationThreshold !== undefined) {
-    rulesConfig.duplicationThreshold = config.rules.duplicationThreshold;
-  }
-  const rulesTool = new RulesTool(rulesConfig, daemonClient, stateManager, projectDetector);
+  const rulesTool = new RulesTool(qdrantConfig, daemonClient, stateManager, projectDetector);
   const grepTool = new GrepTool(daemonClient, projectDetector, stateManager, searchDbReader);
   const storeTool = new StoreTool({}, stateManager);
   const scratchpadTool = new ScratchpadTool(qdrantConfig, stateManager, projectDetector);
@@ -119,7 +112,6 @@ export function buildServerComponents(config: ServerConfig): ServerComponents {
     daemonClient,
     stateManager,
     projectDetector,
-    config,
     searchDbReader
   );
 

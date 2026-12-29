@@ -7,6 +7,7 @@ import { RulesTool, type RuleOptions } from '../../src/tools/rules.js';
 import type { DaemonClient } from '../../src/clients/daemon-client.js';
 import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
 import type { ProjectDetector } from '../../src/utils/project-detector.js';
+import { QdrantClient } from '@qdrant/js-client-rest';
 
 // Mock the Qdrant client
 vi.mock('@qdrant/js-client-rest', () => ({
@@ -110,6 +111,12 @@ describe('RulesTool', () => {
   });
 
   describe('add action', () => {
+    beforeEach(() => {
+      // Nothing is stored yet: the label being added is free.
+      const client = vi.mocked(QdrantClient).mock.results.at(-1)!.value;
+      vi.mocked(client.scroll).mockResolvedValue({ points: [] });
+    });
+
     it('should add a global rule via daemon', async () => {
       const options: RuleOptions = {
         action: 'add',

@@ -1228,8 +1228,8 @@ const handleRulesAdd: RouteHandler = async (req, res, { rulesTool }) => {
     return;
   }
   const result = await rulesTool.execute({ action: 'add', ...opts });
-  // success:false with similar_rules is a duplicate-detection block, not a
-  // server error — surface it as 409 so the UI can show the conflicting rules.
+  // success:false is a refusal (the label is in use, the project is unknown), not
+  // a server error — surface it as 409 so the UI can show why.
   if (result.success) writeJson(res, 200, result);
   else writeJson(res, 409, { ...result, error: result.message ?? 'rule not added' });
 };

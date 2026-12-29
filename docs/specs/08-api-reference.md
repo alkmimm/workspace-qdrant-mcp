@@ -179,7 +179,9 @@ rules({
 
 **Implementation note:** The `list` action is internally a semantic search with scope filtering. This allows consistent behavior with other collection queries while providing a simpler interface for rule management.
 
-**Uniqueness:** `label` + `scope` must be unique. A global rule and a project rule can have the same label.
+**Uniqueness:** `label` + `scope` must be unique (within a project, for project rules): `add` refuses a label already in use and returns the rule that has it. When this check cannot run, the rule is saved and `hint` says so. A global rule and a project rule can have the same label.
+
+**Similar rules:** `add` returns `closest_rules`, the three stored rules nearest in meaning, for the caller to check whether one repeats or contradicts the new rule. See [Similar Rules on Add](02-collection-architecture.md#similar-rules-on-add).
 
 **LLM Generation Guidelines:**
 

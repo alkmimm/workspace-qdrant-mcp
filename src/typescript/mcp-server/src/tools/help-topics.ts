@@ -162,8 +162,10 @@ export const HELP_TOPICS = {
       'patterns to follow or avoid — global or per-project. Load them with action="list" at the',
       'start of a session, before non-trivial work. Record a newly discovered convention with',
       'action="add": keep it short and imperative, and update an existing rule instead of adding a',
-      'near-duplicate. Boundary: rules are for conventions that should shape EVERY future session;',
-      'one-off, task-specific context belongs in the scratchpad instead (see the scratchpad topic).',
+      'near-duplicate — `add` returns closest_rules, the stored rules nearest in meaning, so you',
+      'can check whether one repeats or contradicts the new one. Boundary: rules are for',
+      'conventions that should shape EVERY future session; one-off, task-specific context belongs',
+      'in the scratchpad instead (see the scratchpad topic).',
     ].join(' '),
   },
 } as const satisfies Record<string, HelpTopicBody>;
