@@ -9,13 +9,7 @@ use crate::output;
 pub async fn ingest_text(content: &str, collection: &str, title: Option<String>) -> Result<()> {
     output::section("Ingest Text");
 
-    let preview = if content.len() > 50 {
-        format!("{}...", &content[..50])
-    } else {
-        content.to_string()
-    };
-
-    output::kv("Content", &preview);
+    output::kv("Content", output::truncate(content, 50));
     output::kv("Collection", collection);
     if let Some(t) = &title {
         output::kv("Title", t);

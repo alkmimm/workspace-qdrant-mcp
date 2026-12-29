@@ -10,6 +10,7 @@
  */
 
 import { HELP_TOPICS, HELP_TOPIC_IDS } from './help-topics.js';
+import { truncateChars } from '../utils/truncate.js';
 
 export interface HelpResult {
   success: boolean;
@@ -44,7 +45,7 @@ export function handleHelp(args: Record<string, unknown> | undefined): HelpResul
   if (!(HELP_TOPIC_IDS as ReadonlyArray<string>).includes(wanted)) {
     // Echo capped and JSON-escaped: the value is caller-supplied and lands in
     // model-visible text, so never reflect it unbounded or raw.
-    const echoed = JSON.stringify(asked.slice(0, 64));
+    const echoed = JSON.stringify(truncateChars(asked, 64));
     return indexResponse(false, `Unknown topic ${echoed}. Pick an id from \`topics\`.`);
   }
   const match = HELP_TOPICS[wanted as keyof typeof HELP_TOPICS];

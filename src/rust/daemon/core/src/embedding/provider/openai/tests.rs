@@ -174,6 +174,29 @@ async fn test_openai_embed_500_returns_remote_error() {
 }
 
 #[tokio::test]
+async fn test_openai_error_body_is_cut_on_a_char_boundary() {
+    let var = unique_var("err_body_cut");
+    let _guard = EnvGuard::set(&var, "sk-test");
+    let server = MockServer::start().await;
+    // Byte 256 falls in the middle of the "ç", as in an echoed input text.
+    let body = format!("{}ção do pedido", "a".repeat(255));
+    Mock::given(method("POST"))
+        .and(path("/v1/embeddings"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let provider = build_provider(&server, &var);
+    let err = provider.embed(&["hello"]).await.unwrap_err();
+    match err {
+        EmbeddingError::RemoteError { message, .. } => {
+            assert_eq!(message, format!("{}ç", "a".repeat(255)));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn test_openai_embed_503_with_retry_after_rate_limits() {
     let var = unique_var("err_503");
     let _guard = EnvGuard::set(&var, "sk-test");

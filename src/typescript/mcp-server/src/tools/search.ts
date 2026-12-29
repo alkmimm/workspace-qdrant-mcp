@@ -15,6 +15,7 @@ import { getQdrantClient } from '../clients/qdrant-client-factory.js';
 import { effectivenessTracker } from '../clients/effectiveness-signals.js';
 import { createQueryTranslatorFromEnv, type QueryTranslator } from '../clients/query-translator.js';
 import { fuseQueryLegs } from './search-query-fusion.js';
+import { recordSearchOutcome } from './search-outcome.js';
 import { resolveTranslatedQuery } from './search-translated-leg.js';
 
 /** Record how the translation leg ended on the outgoing response, keeping the
@@ -24,6 +25,7 @@ function stampTranslation(response: SearchResponse, outcome: TranslationOutcome)
 }
 import { recordTranslatedLegHits, recordTranslatedLegSkipped } from '../telemetry/metrics.js';
 import { logInfo } from '../utils/logger.js';
+import { truncateChars } from '../utils/truncate.js';
 import type { DaemonClient } from '../clients/daemon-client.js';
 import type { SqliteStateManager } from '../clients/sqlite-state-manager.js';
 import type { SearchDbReader } from '../clients/search-db-reader.js';
@@ -46,8 +48,10 @@ export type {
 } from './search-types.js';
 
 import type {
+  SearchMode,
   SearchOptions,
   SearchResponse,
+  SearchScope,
   SearchToolConfig,
   ParentContext,
   SearchResult,
@@ -105,6 +109,16 @@ function formatBasePointsDegradedReason(activeCount: number | undefined): string
     `narrowing was bypassed. Narrow further with pathGlob, branch, or component to ` +
     `restore worktree-level isolation.`
   );
+}
+
+/** What a semantic search is scoped to, resolved before anything is embedded. */
+interface SearchContext {
+  currentProjectId: string | undefined;
+  basePoints: string[] | undefined;
+  effectiveBranch: string | undefined;
+  basePointsDegraded: boolean;
+  basePointsActiveCount: number | undefined;
+  projectProblem: string | undefined;
 }
 
 /**
@@ -189,19 +203,10 @@ export class SearchTool {
     options: SearchOptions,
     query: string,
     limit: number,
-    scope: import('./search-types.js').SearchScope,
+    scope: SearchScope,
     projectId: string | undefined,
     eventId: string
-  ): Promise<{
-    searchStartMs: number;
-    currentProjectId: string | undefined;
-    basePoints: string[] | undefined;
-    effectiveBranch: string | undefined;
-    basePointsDegraded: boolean;
-    basePointsActiveCount: number | undefined;
-    projectProblem: string | undefined;
-  }> {
-    const searchStartMs = Date.now();
+  ): Promise<SearchContext> {
     const resolution = await resolveProjectContext(
       projectId,
       scope,
@@ -225,7 +230,6 @@ export class SearchTool {
       actor: options.telemetryActor,
     });
     return {
-      searchStartMs,
       currentProjectId: resolution.currentProjectId,
       basePoints: resolution.basePoints,
       effectiveBranch,
@@ -244,7 +248,14 @@ export class SearchTool {
     // the inner pipeline already wrote/updated. Spec:
     // docs/specs/20-token-economy-instrumentation.md
     const eventId = randomUUID();
-    const response = await this.executeSearch(options, eventId);
+    const startedAt = Date.now();
+    let response: SearchResponse;
+    try {
+      response = await this.executeSearch(options, eventId, startedAt);
+    } catch (error) {
+      recordSearchOutcome(this._stateManager, eventId, startedAt, [], 'error');
+      throw error;
+    }
     const { response: shaped, metrics } = shapeHitPayloads(response, options);
     // Reconcile pagination with the byte budget (P1.5 B × C): shaping runs the
     // byte budget AFTER executeSearch set next_offset = offset+limit. If it
@@ -317,7 +328,11 @@ export class SearchTool {
     return shaped;
   }
 
-  private async executeSearch(options: SearchOptions, eventId: string): Promise<SearchResponse> {
+  private async executeSearch(
+    options: SearchOptions,
+    eventId: string,
+    startedAt: number
+  ): Promise<SearchResponse> {
     if (options.exact) {
       return searchExact(
         this.qdrantClient,
@@ -332,20 +347,7 @@ export class SearchTool {
     const mode = options.mode ?? 'semantic';
     const limit = options.limit ?? DEFAULT_LIMIT;
     const scope = options.scope ?? 'project';
-    const collectionsToSearch = determineCollections(
-      options.collection,
-      scope,
-      options.includeLibraries ?? false
-    );
-    const {
-      searchStartMs,
-      currentProjectId,
-      basePoints,
-      effectiveBranch,
-      basePointsDegraded,
-      basePointsActiveCount,
-      projectProblem,
-    } = await this.resolveContextAndLog(
+    const context = await this.resolveContextAndLog(
       options,
       options.query,
       limit,
@@ -359,9 +361,47 @@ export class SearchTool {
     // return cross-tenant results (another repo's code). grep / search_exact /
     // retrieve / list / graph all already refuse here — the semantic path was the
     // lone gap. Explicit scope:"all"/"global" is unaffected (it intends no tenant).
-    if (scope === 'project' && !currentProjectId) {
-      return unresolvedProjectResponse(options.query, mode, scope, projectProblem);
+    if (scope === 'project' && !context.currentProjectId) {
+      recordSearchOutcome(this._stateManager, eventId, startedAt, [], 'unresolved_tenant');
+      return unresolvedProjectResponse(options.query, mode, scope, context.projectProblem);
     }
+    const response = await this.rankedSearch(options, mode, limit, scope, context);
+    // An empty answer the search itself calls uncertain is a failure, not a miss.
+    // Degraded base points alone are the exception: they only widen the search.
+    const failed =
+      response.results.length === 0 &&
+      response.status === 'uncertain' &&
+      response.status_reason !== formatBasePointsDegradedReason(context.basePointsActiveCount);
+    recordSearchOutcome(
+      this._stateManager,
+      eventId,
+      startedAt,
+      response.results,
+      failed ? 'error' : undefined
+    );
+    return response;
+  }
+
+  /** The ranked pipeline: every leg, retry and probe of a search already scoped. */
+  private async rankedSearch(
+    options: SearchOptions,
+    mode: SearchMode,
+    limit: number,
+    scope: SearchScope,
+    context: SearchContext
+  ): Promise<SearchResponse> {
+    const {
+      currentProjectId,
+      basePoints,
+      effectiveBranch,
+      basePointsDegraded,
+      basePointsActiveCount,
+    } = context;
+    const collectionsToSearch = determineCollections(
+      options.collection,
+      scope,
+      options.includeLibraries ?? false
+    );
     const concreteEffective = concreteBranchFilter(effectiveBranch);
     let fallbackBranch: string | undefined;
     let fallbackGuard: FallbackGuard | undefined;
@@ -411,8 +451,6 @@ export class SearchTool {
         limit,
         scope,
         collectionsToSearch,
-        eventId,
-        searchStartMs,
         currentProjectId,
         basePoints,
         fb,
@@ -472,8 +510,6 @@ export class SearchTool {
           limit,
           scope,
           collectionsToSearch,
-          eventId,
-          searchStartMs,
           currentProjectId,
           basePoints,
           fallbackBranch,
@@ -502,8 +538,8 @@ export class SearchTool {
         // query it saved. Emitted here rather than folded into the earlier line
         // because the contribution is only known after fusion.
         logInfo('[translated-leg]', {
-          query: options.query.slice(0, 300),
-          translated: translation.query.slice(0, 300),
+          query: truncateChars(options.query, 300),
+          translated: truncateChars(translation.query, 300),
           hits_total: fusedResults.length,
           hits_translated_only: translatedOnly,
           hits_both_legs: bothLegs,
@@ -638,12 +674,10 @@ export class SearchTool {
 
   private async runSearchAndFinalize(
     options: SearchOptions,
-    mode: import('./search-types.js').SearchMode,
+    mode: SearchMode,
     limit: number,
-    scope: import('./search-types.js').SearchScope,
+    scope: SearchScope,
     collectionsToSearch: string[],
-    eventId: string,
-    searchStartMs: number,
     currentProjectId: string | undefined,
     basePoints: string[] | undefined,
     fallbackBranch: string | undefined,
@@ -700,13 +734,11 @@ export class SearchTool {
       const reason = formatBasePointsDegradedReason(basePointsActiveCount);
       statusReason = statusReason ? `${statusReason}; ${reason}` : reason;
     }
-    return finalizeResults(this.qdrantClient, this.daemonClient, this._stateManager, {
+    return finalizeResults(this.qdrantClient, this.daemonClient, {
       allResults: collectionsResult.allResults,
       mode,
       limit,
       options,
-      eventId,
-      searchStartMs,
       query: options.query,
       scope,
       collectionsToSearch,

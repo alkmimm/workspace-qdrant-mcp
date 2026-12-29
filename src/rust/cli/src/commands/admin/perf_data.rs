@@ -62,15 +62,6 @@ pub fn format_avg_cell(avg: f64, std_err: f64, count: i64) -> String {
     }
 }
 
-/// Truncate a key string to max length with ellipsis.
-pub fn truncate_key(key: &str, max_len: usize) -> String {
-    if key.len() > max_len {
-        format!("{}...", &key[..max_len.saturating_sub(3)])
-    } else {
-        key.to_string()
-    }
-}
-
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
 /// Valid grouping dimensions.
@@ -270,14 +261,5 @@ mod tests {
     #[test]
     fn test_parse_group_by_too_many() {
         assert!(parse_group_by(Some("project,phase,language")).is_err());
-    }
-
-    #[test]
-    fn test_truncate_key() {
-        assert_eq!(truncate_key("short", 30), "short");
-        let long = "a".repeat(35);
-        let truncated = truncate_key(&long, 30);
-        assert!(truncated.len() <= 30);
-        assert!(truncated.ends_with("..."));
     }
 }

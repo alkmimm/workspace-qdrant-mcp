@@ -1552,6 +1552,29 @@ the suite that must FAIL when a language stops being extracted — if it reports
 something reverted to skipping instead of asserting (#376). If you ADDED a test here, \
 bump this count."; exit 1; }
 
+# Text shortened for display is cut on a character. `&text[..57]` panics when
+# byte 57 falls inside an accented letter, which six `wqm` commands and the
+# daemon's embedding error path did to free text. The rest of the CLI suite runs
+# in no gate.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    content-mtimes /build/target/.content-mtimes /build /assets /patterns && \
+    ORT_LIB_LOCATION=/opt/onnxruntime/lib \
+    cargo test -p wqm-cli --bin wqm -- \
+        test_truncate_multibyte \
+        top_queries_survive_a_cut_inside_a_letter \
+        preview_survives_a_cut_inside_a_letter \
+        2>&1 | tee /tmp/cli-text-cuts.log; \
+    grep -q "^test result: ok\. 3 passed; 0 failed" /tmp/cli-text-cuts.log \
+    || { echo "GATE: expected exactly 3 CLI text-cut tests to pass"; exit 1; }; \
+    ORT_LIB_LOCATION=/opt/onnxruntime/lib \
+    cargo test -p workspace-qdrant-core --lib \
+        test_openai_error_body_is_cut_on_a_char_boundary \
+        2>&1 | tee /tmp/embedding-error-cut.log; \
+    grep -q "^test result: ok\. 1 passed; 0 failed" /tmp/embedding-error-cut.log \
+    || { echo "GATE: expected the embedding error-body test to pass"; exit 1; }
+
 # ─────────────────────────────────────────────
 # Stage 2c: static-checks — the cheap gates, on the CRITICAL PATH
 #

@@ -39,6 +39,7 @@ import {
   type ProjectSource,
 } from './project-echo.js';
 import { DEFAULT_MAX_RESPONSE_BYTES } from './search-types.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /** Preview length (chars) for summary-mode list entries. */
 const LIST_PREVIEW_CHARS = 200;
@@ -234,7 +235,7 @@ export class ScratchpadTool {
         const content = (payload[FIELD_CONTENT] as string) ?? '';
         const entry: ScratchpadEntry = { id: String(p.id) };
         if (summary) {
-          entry.preview = content.slice(0, LIST_PREVIEW_CHARS);
+          entry.preview = truncateChars(content, LIST_PREVIEW_CHARS);
           entry.content_length = content.length;
         } else {
           entry.content = content;

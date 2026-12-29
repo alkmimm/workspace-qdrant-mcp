@@ -219,12 +219,7 @@ fn display_top_queries(conn: &Connection, ts_filter: Option<&str>) -> Result<()>
     let mut found = false;
     for row in rows {
         let (query_text, count) = row?;
-        let display = if query_text.len() > 60 {
-            format!("{}...", &query_text[..57])
-        } else {
-            query_text
-        };
-        output::kv(format!("  {} x", count), &display);
+        output::kv(format!("  {} x", count), output::truncate(&query_text, 60));
         found = true;
     }
     if !found {
@@ -270,4 +265,25 @@ fn display_resolution_rate(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_queries_survive_a_cut_inside_a_letter() {
+        // Byte 57 falls in the middle of the "ç".
+        let query = format!("{}ção do pedido", "a".repeat(56));
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE search_events (query_text TEXT, ts TEXT)")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO search_events VALUES (?1, '2026-01-01')",
+            [query],
+        )
+        .unwrap();
+
+        display_top_queries(&conn, None).unwrap();
+    }
 }

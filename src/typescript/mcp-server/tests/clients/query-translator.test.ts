@@ -143,6 +143,43 @@ describe('sanitizeTranslation', () => {
     expect(sanitizeTranslation(answered, 'Onde os pontos com embeddings são enviados para o Qdrant?')).toBeNull();
   });
 
+  it('rejects the query handed back in Portuguese, reworded or with its accents fixed', () => {
+    for (const [query, reply] of [
+      ['Onde os pontos com embeddings são enviados para o Qdrant?', 'Os pontos com embeddings são enviados para o Qdrant.'],
+      ['validacao pedido alerta', 'Validação pedido: alerta'],
+      ['como configurar o servidor de produção', 'Configuração do servidor de produção'],
+      ['tela de login', 'Página de login'],
+      ['relatorio vendas mensal', 'Relatório mensal de vendas'],
+      // The English words are the query's own: they prove nothing.
+      ['como a query é montada', 'A query é montada no construtor de busca'],
+      ['onde fica o search', 'O search fica no servidor, em um arquivo'],
+      ['como a query é montada', 'A query é montada no construtor'],
+      ['erro login', 'Erro no login'],
+      ['exclusao validacao', 'Exclusão e validação'],
+    ] as const) {
+      expect(sanitizeTranslation(reply, query), reply).toBeNull();
+    }
+  });
+
+  it('accepts a translation that keeps the Portuguese names it was asked about', () => {
+    for (const [query, reply] of [
+      ['botões Salvar e Cancelar', 'Salvar and Cancelar buttons'],
+      ['erro ao exportar Relatório de Vendas', 'Relatório de Vendas export error'],
+      ['busca na aba Histórico de Preços do Produto', 'Histórico de Preços do Produto tab search'],
+      // Two prepositions of a name are not the grammar of a sentence.
+      ['erro na tela Vendas por Produto da Região', 'Error on the Vendas por Produto da Região screen'],
+      ['aba Dados do Pedido e da Entrega vazia', 'Dados do Pedido e da Entrega tab empty'],
+      ['criar Relatório', 'create a Relatório'],
+      ['botão "Salvar e Voltar para a lista" não redireciona', 'button "Salvar e Voltar para a lista" does not redirect'],
+    ] as const) {
+      expect(sanitizeTranslation(reply, query), reply).toBe(reply);
+    }
+  });
+
+  it('accepts a translation made only of words the query already had', () => {
+    expect(sanitizeTranslation('API upload timeout', 'upload com timeout na api')).toBe('API upload timeout');
+  });
+
   it('accepts a genuine English translation of the same query', () => {
     // Guards the check above from being so eager it rejects real translations.
     const good = 'Where are points with embeddings sent to Qdrant?';

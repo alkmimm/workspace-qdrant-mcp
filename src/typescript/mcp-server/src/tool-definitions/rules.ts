@@ -46,16 +46,19 @@ export const rulesToolDefinition = {
       },
       title: {
         type: 'string',
-        description: 'Rule title (max 50 chars)',
+        description:
+          'Rule title (max 50 chars). For update: omit to keep the current one; "" clears it.',
       },
       tags: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Tags for categorization (max 5 tags, max 20 chars each)',
+        description:
+          'Tags for categorization (max 5 tags, max 20 chars each). For update: omit to keep the current ones; [] clears them.',
       },
       priority: {
         type: 'number',
-        description: 'Rule priority (higher = more important)',
+        description:
+          'Rule priority (higher = more important). For update: omit to keep the current one.',
       },
       limit: {
         type: 'number',

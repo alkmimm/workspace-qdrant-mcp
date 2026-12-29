@@ -20,6 +20,7 @@
 
 import { concreteBranchFilter } from './branch-scope.js';
 import type { SearchDbReader } from '../clients/search-db-reader.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /**
  * Cap for the "without path filter" probe query. The message shows `N+` when the
@@ -135,7 +136,7 @@ export function caseSensitivityMessage(probe: CaseProbeResult, retryHint: string
   const sampleLine = probe.sample?.content.trim() ?? '';
   const truncatedSample =
     sampleLine.length > CASE_SAMPLE_MAX_CHARS
-      ? `${sampleLine.slice(0, CASE_SAMPLE_MAX_CHARS)}…`
+      ? `${truncateChars(sampleLine, CASE_SAMPLE_MAX_CHARS)}…`
       : sampleLine;
   const example = probe.sample ? ` — e.g. \`${truncatedSample}\` in ${probe.sample.file}` : '';
   return (

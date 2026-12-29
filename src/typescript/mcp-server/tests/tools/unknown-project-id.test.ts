@@ -102,6 +102,18 @@ function expectNamesTheId(text: unknown): void {
   expect(text).toContain('"a1b2c3d4e5f6" (/repos/acme-shop)');
 }
 
+/** The outcomes the daemon's sampler counts as a miss (`background.rs`). */
+function expectRecordedAs(
+  state: SqliteStateManager,
+  outcome: 'unresolved_tenant' | 'unresolved_project'
+): void {
+  expect(state.updateSearchEvent).toHaveBeenCalledTimes(1);
+  expect(state.updateSearchEvent).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ resultCount: 0, latencyMs: expect.any(Number), outcome })
+  );
+}
+
 beforeEach(() => {
   scroll.mockReset().mockResolvedValue({ points: [] });
   qdrantRetrieve.mockReset().mockResolvedValue([]);
@@ -173,13 +185,15 @@ describe('reads refuse an unregistered projectId', () => {
 
   it.each([false, true])('search (exact: %s)', async (exact) => {
     const { daemon, called } = daemonClient();
-    const tool = new SearchTool(QDRANT, daemon, stateManager(), detector);
+    const state = stateManager();
+    const tool = new SearchTool(QDRANT, daemon, state, detector);
 
     const result = await tool.search({ query: 'needle', projectId: 'acme-shop', exact });
 
     expect(result.status).toBe('uncertain');
     expectNamesTheId(result.status_reason);
     expect(result.project_source).toBe('unresolved');
+    expectRecordedAs(state, 'unresolved_tenant');
     expect(called('embedText')).toBe(false);
     expect(called('textSearch')).toBe(false);
   });
@@ -197,11 +211,18 @@ describe('reads refuse an unregistered projectId', () => {
   });
 
   it('list', async () => {
-    const result = await new ListFilesTool(stateManager(), detector).list({
-      projectId: 'acme-shop',
-    });
+    const state = stateManager();
+    const result = await new ListFilesTool(state, detector).list({ projectId: 'acme-shop' });
     expect(result.success).toBe(false);
     expectNamesTheId(result.message);
+    expectRecordedAs(state, 'unresolved_project');
+  });
+
+  it('list of a registered project the daemon does not watch', async () => {
+    const state = stateManager();
+    const result = await new ListFilesTool(state, detector).list({ projectId: ACME.project_id });
+    expect(result.message).toMatch(/not found in database/i);
+    expectRecordedAs(state, 'unresolved_project');
   });
 
   it('graph', async () => {

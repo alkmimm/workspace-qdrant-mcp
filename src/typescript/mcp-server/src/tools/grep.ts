@@ -52,6 +52,7 @@ import { fetchReadWarnings, type IndexStaleWarning } from './index-staleness.js'
 import type { CheckoutStaleWarning } from './checkout-staleness.js';
 import { worktreeReadNote } from './worktree-note.js';
 import { projectEcho, type ProjectEcho, type ProjectSource } from './project-echo.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /**
  * Conservative proxy for the size of the files that contain a grep match.
@@ -655,7 +656,7 @@ export class GrepTool {
     const { pattern, maxResults = 1000 } = options;
     // Cap the queryText so a pathological regex doesn't bloat the
     // search_events row.
-    const truncatedPattern = pattern.length > 500 ? pattern.slice(0, 500) : pattern;
+    const truncatedPattern = truncateChars(pattern, 500);
     logSearchEvent(this.daemonClient, {
       id: eventId,
       actor: 'claude',

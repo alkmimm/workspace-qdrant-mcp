@@ -13,6 +13,7 @@ import { resolveProjectIdentity } from './branch-scope.js';
 import { checkProjectId } from './project-id-check.js';
 import { projectEcho, type ProjectEcho } from './project-echo.js';
 import { applyByteBudget } from './response-budget.js';
+import { truncateChars } from '../utils/truncate.js';
 
 /**
  * Preview length (chars) for summary-mode list entries.
@@ -173,7 +174,7 @@ function shapeRuleForList(rule: Rule, summary: boolean): Rule {
   const shaped: Rule = {
     id: rule.id,
     scope: rule.scope,
-    preview: content.slice(0, RULES_LIST_PREVIEW_CHARS),
+    preview: truncateChars(content, RULES_LIST_PREVIEW_CHARS),
     content_length: content.length,
   };
   if (rule.label) shaped.label = rule.label;

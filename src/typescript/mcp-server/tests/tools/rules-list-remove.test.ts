@@ -282,6 +282,27 @@ describe('RulesTool', () => {
       expect(result.hint).toContain('summary:false');
     });
 
+    it('summary mode never cuts an emoji in half', async () => {
+      const QdrantClientMock = await import('@qdrant/js-client-rest');
+      const point = { id: 'r', payload: { content: `${'y'.repeat(119)}🚀 end`, scope: 'global' } };
+      vi.mocked(QdrantClientMock.QdrantClient).mockImplementationOnce(
+        () =>
+          ({
+            scroll: vi.fn().mockResolvedValue({ points: [point] }),
+          }) as unknown as ReturnType<typeof QdrantClientMock.QdrantClient>
+      );
+      const newTool = new RulesTool(
+        { qdrantUrl: 'http://localhost:6333' },
+        mockDaemonClient,
+        mockStateManager,
+        mockProjectDetector
+      );
+
+      const result = await newTool.execute({ action: 'list', scope: 'global', summary: true });
+
+      expect(result.rules?.[0]?.preview).toBe('y'.repeat(119));
+    });
+
     it('default (no options) preserves full content for internal callers', async () => {
       const result = await rulesTool.execute({ action: 'list', scope: 'global' });
 

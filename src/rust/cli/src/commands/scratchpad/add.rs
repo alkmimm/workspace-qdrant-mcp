@@ -111,12 +111,7 @@ pub(super) async fn add_entry(
     if !tag_vec.is_empty() {
         output::kv("Tags", tag_vec.join(", "));
     }
-    let preview = if content.len() > 80 {
-        format!("{}...", &content[..77])
-    } else {
-        content
-    };
-    output::kv("Content", &preview);
+    output::kv("Content", output::truncate(&content, 80));
     if !response.is_new {
         output::warning("Duplicate entry (already queued)");
     }

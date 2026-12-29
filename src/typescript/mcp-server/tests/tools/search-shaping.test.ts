@@ -203,6 +203,14 @@ describe('shapeHitPayloads', () => {
       expect(shaped.results[0].content).toContain('[truncated');
     });
 
+    it('never cuts an emoji in half', () => {
+      const hit = makeResult({ content: '🚀'.repeat(2000) });
+      for (const maxBytesPerHit of [500, 501]) {
+        const { response } = shapeHitPayloads(makeResponse([hit]), baseOptions({ maxBytesPerHit }));
+        expect(response.results[0].content).toContain('🚀 ... [truncated');
+      }
+    });
+
     it('disables truncation when maxBytesPerHit is 0', () => {
       const longText = 'k'.repeat(50_000);
       const r = makeResult({ content: longText });

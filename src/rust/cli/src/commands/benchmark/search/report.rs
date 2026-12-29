@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 use super::types::QueryComparison;
+use crate::output;
 
 /// Print formatted results table with statistics.
 pub(super) fn print_results(comparisons: &[QueryComparison], iterations: usize) {
@@ -48,7 +49,7 @@ pub(super) fn print_results(comparisons: &[QueryComparison], iterations: usize) 
 
         println!(
             "{:<28} {:>7.1} {:>7.1} {:>8} {:>7} {:>7} {:>8} {:>7.1} {:>7.1} {:>8}",
-            truncate_label(&c.label, 27),
+            output::truncate(&c.label, 27),
             c.fts5_stats.median,
             c.rg_stats.median,
             ratio_str,
@@ -143,28 +144,4 @@ pub(super) async fn write_json_report(
         .await
         .context("Failed to write JSON report")?;
     Ok(())
-}
-
-/// Truncate a label to fit column width.
-pub(super) fn truncate_label(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max - 3])
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_truncate_short() {
-        assert_eq!(truncate_label("hello", 10), "hello");
-    }
-
-    #[test]
-    fn test_truncate_long() {
-        assert_eq!(truncate_label("hello world foo", 10), "hello w...");
-    }
 }

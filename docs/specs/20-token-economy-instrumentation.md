@@ -207,6 +207,28 @@ benchmark runs: its CHECK admits only `claude`, `user` and `daemon`, and the
 dashboards select agents with `actor='claude'`. Every agent client is therefore
 `claude` in `actor`; use `json_extract(filters, '$.client')` to tell them apart.
 
+#### The `outcome` column
+
+Empty when the call answered, even with nothing found (`result_count = 0`).
+Otherwise it says why there was no answer:
+
+| Value | Written by | Meaning |
+|---|---|---|
+| `unresolved_tenant` | `search`, `search_exact`, `grep`, `retrieve` | Refused: no project was resolved, or `projectId` names none. |
+| `unresolved_project` | `list` | The same, or a project the daemon does not watch. |
+| `error` | every op but `list` and `retrieve` | The call threw, or `grep` or a search found nothing because a backend failed. |
+| `invalid_args` | `retrieve` | Refused: the arguments do not identify a document. |
+
+The daemon counts the first three in `memexd_mcp_search_unresolved_recent`; any
+other value is invisible there. Two failures still read as an ordinary empty
+result: an answer with `success: false`, and a semantic search while Qdrant is
+down, whose legs swallow the error.
+
+A semantic search may run its pipeline several times (translated leg, all-branches
+retry, probes), so its row is closed once, by the orchestrator, with what the
+search found before the byte budget trims it
+([search-outcome.ts](../../src/typescript/mcp-server/src/tools/search-outcome.ts)).
+
 ### 3. Instrumentation points
 
 #### 3.1 `search` tool
