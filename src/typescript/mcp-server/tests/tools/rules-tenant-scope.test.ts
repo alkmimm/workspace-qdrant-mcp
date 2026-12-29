@@ -13,6 +13,9 @@
  *    updates landed in the wrong tenant on the daemon side.
  * 3. `removeRule` did not accept scope/projectId, so the queued
  *    payload had no tenant — the daemon then defaulted to global.
+ *
+ * And the other way round: a global rule given a projectId was stored under
+ * that project, where `remove` with scope "global" does not find it.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -132,5 +135,23 @@ describe('Rules — F-015 same-label across projects is correctly scoped', () =>
     expect(response.success).toBe(true);
     const ingestArgs = (daemon.ingestText as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(ingestArgs.tenant_id).toBe(TENANT_GLOBAL);
+  });
+
+  it('keeps a global rule out of the project the caller names', async () => {
+    const daemon = makeDaemon();
+    const state = makeState();
+    const tool = makeTool(makeDetector(PROJECT_A), daemon, state);
+    const rule = { label: 'prefer-uv', scope: 'global', projectId: PROJECT_A } as const;
+
+    await tool.execute({ action: 'update', content: 'global update', ...rule });
+    const ingestArgs = (daemon.ingestText as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(ingestArgs.tenant_id).toBe(TENANT_GLOBAL);
+    expect(ingestArgs.metadata).not.toHaveProperty('project_id');
+
+    // With the project's tenant, this would delete the project's rule with the same label.
+    await tool.execute({ action: 'remove', ...rule });
+    const enqueueArgs = (state.enqueueUnified as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(enqueueArgs[2]).toBe(TENANT_GLOBAL);
+    expect(enqueueArgs[4]).not.toHaveProperty('project_id');
   });
 });

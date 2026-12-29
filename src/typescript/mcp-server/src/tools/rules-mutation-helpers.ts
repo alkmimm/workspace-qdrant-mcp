@@ -122,8 +122,12 @@ export async function resolveProjectScopeId(
   projectDetector: ProjectDetector,
   stateManager: SqliteStateManager
 ): Promise<{ resolvedProjectId: string | undefined; error?: RuleResponse }> {
+  // A global rule belongs to no project. With one, `add` would store it where `remove` does
+  // not look, and `remove` would delete the project's own rule with the same label.
+  if (scope === TENANT_GLOBAL) return { resolvedProjectId: undefined };
+
   let resolvedProjectId = projectId;
-  if (scope === 'project' && projectId) {
+  if (projectId) {
     const { problem } = checkProjectId(projectId, stateManager);
     if (problem) {
       return {
@@ -132,10 +136,10 @@ export async function resolveProjectScopeId(
       };
     }
   }
-  if (scope === 'project' && !resolvedProjectId) {
+  if (!resolvedProjectId) {
     resolvedProjectId = (await resolveProjectIdentity(projectDetector, undefined)).projectId;
   }
-  if (scope === 'project' && !resolvedProjectId) {
+  if (!resolvedProjectId) {
     // Caller decides which action label to report — the spread on the
     // returned response can override `action` (see updateRule /
     // removeRule). Default to 'add' for backward compat with addRule.
@@ -223,9 +227,10 @@ export async function persistAddRule(
     success: true,
     action: 'add',
     label,
+    // With Qdrant down, `list` reads the local mirror, where the rule already is.
     message:
-      'Rule queued for processing. It is not stored yet: wait until action "list" shows it ' +
-      'before you update or remove it.',
+      'Rule queued for processing. It is not stored yet: before you update or remove it, wait ' +
+      'until action "list" shows it in an answer that does not say "from local mirror".',
     fallback_mode: 'unified_queue',
     queue_id: queueResult.queueId,
   };

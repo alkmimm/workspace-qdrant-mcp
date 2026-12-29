@@ -114,9 +114,12 @@ function rule(label: string, similarity: number, owner = 'global'): StoredRule {
 const embedText = vi.fn();
 const ingestText = vi.fn();
 const enqueueUnified = vi.fn();
+/** The rows of the local mirror, which `list` reads when Qdrant gives no answer. */
+let mirror: object[];
 
 beforeEach(() => {
   stored = [];
+  mirror = [];
   refusal = null;
   vi.mocked(logWarn).mockClear();
   embedText.mockReset().mockResolvedValue({ success: true, embedding: [1, 0] });
@@ -131,14 +134,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function add(options: Partial<RuleOptions> = {}): Promise<RuleResponse> {
+function run(options: RuleOptions): Promise<RuleResponse> {
   const tool = new RulesTool(
     { qdrantUrl },
     { embedText, ingestText } as unknown as DaemonClient,
-    { upsertRulesMirror: vi.fn(), enqueueUnified } as unknown as SqliteStateManager,
+    {
+      upsertRulesMirror: (row: object) => mirror.push(row),
+      listRulesMirror: () => mirror,
+      enqueueUnified,
+    } as unknown as SqliteStateManager,
     {} as ProjectDetector
   );
-  return tool.execute({
+  return tool.execute(options);
+}
+function add(options: Partial<RuleOptions> = {}): Promise<RuleResponse> {
+  return run({
     action: 'add',
     label: 'new-rule',
     content: 'Use uv for Python packages',
@@ -188,11 +198,26 @@ describe('rules add: the stored rules nearest in meaning', () => {
     expect(response).toMatchObject({ success: true, queue_id: 'q-1' });
     expect(response.message).toContain('not stored yet');
     expect(labels(response)).toEqual(['prefer-uv']);
+
+    // The rule is in the mirror from the start, so the answer has to tell the two lists apart.
+    refusal = { operation: 'scroll', error: 'Service internal error' };
+    const list = await run({ action: 'list', scope: 'global' });
+    expect(list.rules).toEqual([expect.objectContaining({ id: 'new-rule' })]);
+    expect(list.message).toContain('from local mirror');
+    expect(response.message).toContain('an answer that does not say "from local mirror"');
+  });
+
+  it('do not hide a save that failed: with the daemon down the call ends in an error', async () => {
+    const down = '14 UNAVAILABLE: connect ECONNREFUSED';
+    embedText.mockRejectedValue(new Error(down));
+    ingestText.mockRejectedValue(new Error(down));
+    enqueueUnified.mockResolvedValue({ status: 'degraded', data: null, message: down });
+    await expect(add()).rejects.toThrow(down);
   });
 
   it.each([
     [
-      'the daemon is down',
+      'the embedding call fails',
       '14 UNAVAILABLE: connect ECONNREFUSED',
       () => embedText.mockRejectedValue(new Error('14 UNAVAILABLE: connect ECONNREFUSED')),
     ],
@@ -246,6 +271,15 @@ describe('rules add: the stored rules nearest in meaning', () => {
   );
 });
 
+describe('rules add: a global rule', () => {
+  it('belongs to no project, even when the caller names one', async () => {
+    expect(await add({ projectId: 'project-a' })).toMatchObject({ success: true });
+    const saved = ingestText.mock.calls[0]![0];
+    expect(saved.tenant_id).toBe('global');
+    expect(saved.metadata).not.toHaveProperty('project_id');
+  });
+});
+
 describe('rules add: a label already in use', () => {
   it('is refused in the same scope, showing the rule that has it', async () => {
     stored = [rule('new-rule', 0.4, 'project-a')];
@@ -253,7 +287,9 @@ describe('rules add: a label already in use', () => {
     expect(response).toMatchObject({ success: false, label: 'new-rule' });
     expect(response.message).toContain('already has a rule labelled "new-rule"');
     // Its removal may still be in the queue: an update now would be deleted by it.
-    expect(response.message).toContain('If you have just removed that rule, wait');
+    expect(response.message).toContain('its removal may still be running: add again in a minute');
+    // It may also have matched nothing, and then waiting has no end.
+    expect(response.message).toContain('did not reach the rule: tell the user');
     expect(response.closest_rules).toEqual([
       expect.objectContaining({
         label: 'new-rule',

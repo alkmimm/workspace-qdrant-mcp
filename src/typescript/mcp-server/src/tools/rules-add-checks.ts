@@ -76,8 +76,9 @@ async function compareWithStoredRules(
         message:
           `Not added: scope "${scope}" already has a rule labelled "${label}", shown in closest_rules. ` +
           'To change it, use action "update" with the complete new text, which replaces the stored one. ' +
-          'For a different rule, choose another label. If you have just removed that rule, wait ' +
-          'until action "list" no longer shows it, then add again.',
+          'For a different rule, choose another label. If you have just removed that rule, its ' +
+          'removal may still be running: add again in a minute. If it is refused then too, the ' +
+          'removal did not reach the rule: tell the user.',
       },
     };
   }
