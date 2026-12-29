@@ -258,7 +258,11 @@ describe('RetrieveTool - error handling', () => {
     vi.mocked(QdrantClientMock.QdrantClient).mockImplementationOnce(
       () =>
         ({
-          scroll: vi.fn().mockRejectedValue(new Error('Connection timeout')),
+          scroll: vi
+            .fn()
+            .mockRejectedValue(
+              new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+            ),
         }) as unknown as ReturnType<typeof QdrantClientMock.QdrantClient>
     );
 
@@ -267,6 +271,8 @@ describe('RetrieveTool - error handling', () => {
     const result = await newTool.retrieve({ collection: 'projects' });
 
     expect(result.success).toBe(false);
-    expect(result.message).toContain('Failed to retrieve documents');
+    expect(result.message).toBe(
+      'Failed to retrieve documents: Qdrant is unreachable (connect ECONNREFUSED)'
+    );
   });
 });

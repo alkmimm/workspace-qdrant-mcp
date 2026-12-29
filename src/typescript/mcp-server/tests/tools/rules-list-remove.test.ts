@@ -245,7 +245,11 @@ describe('RulesTool', () => {
       vi.mocked(QdrantClientMock.QdrantClient).mockImplementationOnce(
         () =>
           ({
-            scroll: vi.fn().mockRejectedValue(new Error('Collection not found')),
+            scroll: vi
+              .fn()
+              .mockRejectedValue(
+                new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+              ),
           }) as unknown as ReturnType<typeof QdrantClientMock.QdrantClient>
       );
 
@@ -259,7 +263,9 @@ describe('RulesTool', () => {
       const result = await newTool.execute({ action: 'list', scope: 'global' });
 
       expect(result.success).toBe(false);
-      expect(result.message).toContain('Failed to list rules');
+      expect(result.message).toBe(
+        'Failed to list rules: Qdrant is unreachable (connect ECONNREFUSED)'
+      );
     });
   });
 

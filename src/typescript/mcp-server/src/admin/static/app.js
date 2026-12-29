@@ -1864,7 +1864,11 @@ function pgCollect(spec) {
 function pgHitsTable(tool, result) {
   if (!result || typeof result !== 'object') return '';
   if (tool === 'search' && Array.isArray(result.results)) {
-    if (!result.results.length) return '<p class="dim small">0 hits.</p>';
+    // A search that failed also has zero hits: say which of the two this is.
+    const why = result.status === 'uncertain'
+      ? `<p class="error small">${[result.status_reason, result.hint].filter(Boolean).map((s) => escapeHtml(s)).join('<br>')}</p>`
+      : '';
+    if (!result.results.length) return why || '<p class="dim small">0 hits.</p>';
     const rows = result.results.slice(0, 25).map((r) => {
       const loc = r.location || (r.metadata && r.metadata.relative_path) || '';
       const score = r.rerankScore != null ? `r ${Number(r.rerankScore).toFixed(3)}`
@@ -1872,7 +1876,7 @@ function pgHitsTable(tool, result) {
       const snip = clip(String(r.content || '').replace(/\s+/g, ' '), 160);
       return `<tr><td><span class="path">${escapeHtml(loc)}</span></td><td class="num">${escapeHtml(score)}</td><td class="dim small">${escapeHtml(snip)}</td></tr>`;
     }).join('');
-    return `<table class="data"><thead><tr><th>Location</th><th class="num">Score</th><th>Snippet</th></tr></thead><tbody>${rows}</tbody></table>`;
+    return `${why}<table class="data"><thead><tr><th>Location</th><th class="num">Score</th><th>Snippet</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
   if (tool === 'grep' && Array.isArray(result.matches)) {
     if (!result.matches.length) return '<p class="dim small">0 matches.</p>';
