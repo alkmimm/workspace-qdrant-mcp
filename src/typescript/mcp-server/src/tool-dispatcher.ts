@@ -231,6 +231,18 @@ async function storeLibrary(
 }
 
 /**
+ * Drop the arguments sent as `null`, which is how some clients fill in the
+ * schema properties the model left out. The builders test for `undefined`, so a
+ * null would reach the tools as a value. A null INSIDE an argument is the tool's
+ * business.
+ */
+function withoutNullArguments(
+  args: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  return args && Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null));
+}
+
+/**
  * Dispatch a tool call to the appropriate handler.
  *
  * Fires an implicit heartbeat (fire-and-forget) before dispatching so that
@@ -246,11 +258,12 @@ async function storeLibrary(
  */
 export async function routeTool(
   toolName: string,
-  args: Record<string, unknown> | undefined,
+  rawArgs: Record<string, unknown> | undefined,
   components: ServerComponents,
   sessionState: SessionState,
   logFields?: Record<string, unknown>
 ): Promise<unknown> {
+  const args = withoutNullArguments(rawArgs);
   if (toolName === 'read_log') return readLog(args, logFields);
   if (OP_EVENT_TOOLS.has(toolName)) {
     return withOpEvent(components.daemonClient, toolName, args, () =>

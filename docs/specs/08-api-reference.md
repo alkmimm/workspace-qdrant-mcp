@@ -15,6 +15,8 @@ The server provides **12 tools**: `search`, `retrieve`, `rules`, `store`, `scrat
 - Session management (activate/deactivate) is automated, not exposed as a tool.
 - Health monitoring is server-internal and affects search response metadata.
 
+An argument sent as `null` counts as not given, for every tool.
+
 #### search
 
 Hybrid semantic and keyword search across project content, libraries, and rules.

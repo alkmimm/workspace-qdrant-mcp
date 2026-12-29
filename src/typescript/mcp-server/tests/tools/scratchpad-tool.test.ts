@@ -7,6 +7,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { ServerComponents } from '../../src/server-factory.js';
+import type { SessionState } from '../../src/server-types.js';
+import { routeTool } from '../../src/tool-dispatcher.js';
 import { ScratchpadTool } from '../../src/tools/scratchpad.js';
 import type { SqliteStateManager } from '../../src/clients/sqlite-state-manager.js';
 import type { ProjectDetector } from '../../src/utils/project-detector.js';
@@ -217,6 +220,28 @@ describe('ScratchpadTool', () => {
     expect(calls[0]?.[4]).toMatchObject({ title: 'New', tags: ['x'] });
     expect(calls[1]?.[4]).not.toHaveProperty('title');
     expect(calls[1]?.[4]).not.toHaveProperty('tags');
+  });
+
+  it('update keeps the title and tags a client sent as null', async () => {
+    // It used to die on `null.trim()` and leave the note unchanged.
+    const components = {
+      scratchpadTool: tool,
+      daemonClient: {
+        logSearchEvent: vi.fn().mockResolvedValue(undefined),
+        updateSearchEvent: vi.fn().mockResolvedValue(undefined),
+      },
+    } as unknown as ServerComponents;
+    const args = { action: 'update', content: 'old text', newContent: 'n', projectId: 't1' };
+
+    const res = await routeTool(
+      'scratchpad',
+      { ...args, title: null, tags: null },
+      components,
+      {} as SessionState
+    );
+
+    expect(res).toMatchObject({ success: true });
+    expect(enqueueCall(sm)[4]).toMatchObject({ content: 'n', title: 'T', tags: ['x'] });
   });
 
   it('update refuses rather than erase metadata it could not read', async () => {
