@@ -303,6 +303,27 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     grep -q "^test result: ok\. 1 passed; 0 failed" /tmp/worktree-deprioritize.log \
     || { echo "GATE: expected the worktree deprioritization regression test to pass"; exit 1; }
 
+# Registering a known worktree again must keep its watch folder and the rows
+# that reference it. Hermetic (tempdir SQLite with the full schema, a git2
+# worktree) and silent when it breaks: the session just never activates its
+# project (31 FOREIGN KEY failures in 10 minutes, measured 2026-12-28).
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    content-mtimes /build/target/.content-mtimes /build /assets /patterns && \
+    ORT_LIB_LOCATION=/opt/onnxruntime/lib \
+    cargo test -p workspace-qdrant-core --lib -- \
+        daemon_state::tests::reregistration_tests \
+        --test-threads=4 2>&1 | tee /tmp/reregistration-core.log; \
+    grep -q "^test result: ok\. 6 passed; 0 failed" /tmp/reregistration-core.log \
+    || { echo "GATE: expected exactly 6 re-registration tests in core"; exit 1; }; \
+    ORT_LIB_LOCATION=/opt/onnxruntime/lib \
+    cargo test -p workspace-qdrant-grpc --lib -- \
+        worktree_reregistration_tests \
+        --test-threads=4 2>&1 | tee /tmp/reregistration-grpc.log; \
+    grep -q "^test result: ok\. 4 passed; 0 failed" /tmp/reregistration-grpc.log \
+    || { echo "GATE: expected exactly 4 worktree re-registration tests in grpc"; exit 1; }
+
 # #224 overlap-fix tests run here for the same reason: hermetic (in-memory
 # SQLite + tempdir git fixtures, no FTS5/timing dependence) and they guard
 # deletion-capable behavior (the shadowed-holder strip) plus the branch
